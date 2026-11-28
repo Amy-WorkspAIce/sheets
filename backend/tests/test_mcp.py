@@ -10,7 +10,11 @@ def test_protocol(client, mcp):
     tools = {t["name"]: t for t in mcp.rpc("tools/list").json()["result"]["tools"]}
     assert set(tools) == {"list_workbooks", "read_sheet", "create_workbook", "write_cells",
                           "set_cells", "clear_range", "format_cells", "add_sheet", "rename_sheet",
-                          "delete_sheet", "rename_workbook", "calculate", "delete_workbook"}  # fmt: skip
+                          "delete_sheet", "rename_workbook", "calculate", "delete_workbook",
+                          "insert_rows", "delete_rows", "insert_columns", "delete_columns",
+                          "sort_range", "set_filter", "clear_filter", "freeze_panes", "merge_cells",
+                          "add_conditional_format", "clear_conditional_formats", "add_chart",
+                          "list_charts", "delete_chart"}  # fmt: skip
     assert tools["read_sheet"]["annotations"]["readOnlyHint"] is True
     assert tools["calculate"]["annotations"]["readOnlyHint"] is True
     assert tools["write_cells"]["annotations"]["destructiveHint"] is False

@@ -3,7 +3,7 @@
 import asyncio
 from collections import defaultdict
 
-from app import book
+from app import book, sheetcharts
 from app.db import Database
 
 ALL = "*"  # the channel for "some workbook was created, changed or deleted"
@@ -48,11 +48,18 @@ class Workbooks:
             },  # fmt: skip
         )
 
-    @staticmethod
-    def view(wb: dict) -> dict:
-        """What the grid gets: the workbook with every cell's computed value."""
+    # The app's key, to sign chart picture addresses (set at startup).
+    key: str = ""
+
+    def view(self, wb: dict) -> dict:
+        """What the grid gets: the workbook with every cell's computed value, and where each
+        chart's picture is."""
         out = {k: v for k, v in wb.items() if k != "text"}
-        out["values"] = book.values(wb["data"])
+        out["data"] = book.ensure(out["data"])
+        out["values"] = book.values(out["data"])
+        for s in out["data"]["sheets"]:
+            for ch in s["charts"]:
+                ch["src"] = sheetcharts.src(self.key, wb["id"], ch["id"])
         return out
 
     def create(self, title: str, data: dict | None = None, author: str = "you",

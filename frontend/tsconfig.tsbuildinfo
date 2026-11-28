@@ -1,1 +1,1 @@
-{"root":["./src/app.tsx","./src/api.ts","./src/events.ts","./src/grid.ts","./src/icons.tsx","./src/main.tsx","./src/views/gridview.tsx","./src/views/settingsview.tsx","./src/views/workbooksview.tsx"],"version":"5.9.3"}
+{"root":["./src/app.tsx","./src/api.ts","./src/events.ts","./src/grid.ts","./src/icons.tsx","./src/main.tsx","./src/views/gridextras.tsx","./src/views/gridview.tsx","./src/views/settingsview.tsx","./src/views/workbooksview.tsx"],"version":"5.9.3"}

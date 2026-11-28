@@ -1,6 +1,7 @@
 """Sheets' web API (``/api``), live change events, and the MCP endpoint (``/mcp``)."""
 
 import asyncio
+import hmac
 import json
 import re
 from typing import Literal
@@ -9,7 +10,8 @@ from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Upl
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
-from app import __version__, files
+from app import __version__, assist, book, files, sheetcharts
+from app.ai import AIError
 from app.book import BookError
 from app.security import require_api_key
 from app.service import ALL, Workbooks
@@ -44,8 +46,9 @@ class NewWorkbook(BaseModel):
 
 
 class Edit(BaseModel):
-    # Operations (see app.book.apply): set, style, width, grow, add_sheet, rename_sheet,
-    # delete_sheet, move_sheet. Applied to the latest version; there are no conflicts.
+    # Operations (see app.book.apply): set, style, width, grow, add/rename/delete/move_sheet,
+    # insert/delete_rows, insert/delete_cols, sort, set/clear_filter, freeze, merge, unmerge,
+    # add/delete/clear_cf, add/update/delete_chart. Applied to the latest version; no conflicts.
     ops: list[dict] = Field(default_factory=list, max_length=5000)
     title: str | None = Field(default=None, max_length=300)
     # The tab that sent it, so its own change events can be told apart.
@@ -64,7 +67,7 @@ async def list_workbooks(
 
 @router.post("/workbooks", status_code=201)
 async def create_workbook(request: Request, body: NewWorkbook) -> dict:
-    return Workbooks.view(_books(request).create(body.title))
+    return _books(request).view(_books(request).create(body.title))
 
 
 def _get(request: Request, wb_id: str) -> dict:
@@ -76,7 +79,7 @@ def _get(request: Request, wb_id: str) -> dict:
 
 @router.get("/workbooks/{wb_id}")
 async def get_workbook(request: Request, wb_id: str) -> dict:
-    return Workbooks.view(_get(request, wb_id))
+    return _books(request).view(_get(request, wb_id))
 
 
 @router.patch("/workbooks/{wb_id}")
@@ -87,7 +90,7 @@ async def edit_workbook(request: Request, wb_id: str, body: Edit) -> dict:
         raise HTTPException(404, "No such workbook") from None
     except BookError as exc:
         raise HTTPException(400, str(exc)) from exc
-    return Workbooks.view(wb)
+    return _books(request).view(wb)
 
 
 @router.delete("/workbooks/{wb_id}", status_code=204)
@@ -103,7 +106,7 @@ async def delete_workbook(request: Request, wb_id: str, forever: bool = False) -
 async def restore_workbook(request: Request, wb_id: str) -> dict:
     if not _books(request).untrash(wb_id):
         raise HTTPException(404, "No such workbook in the trash")
-    return Workbooks.view(_get(request, wb_id))
+    return _books(request).view(_get(request, wb_id))
 
 
 # ---- revisions ----
@@ -134,7 +137,7 @@ async def restore_revision(request: Request, wb_id: str, rev_id: str) -> dict:
     wb = books.replace(
         wb_id, rev["data"], rev["title"], "you", f"Restored version {rev['version']}"
     )
-    return Workbooks.view(wb)
+    return _books(request).view(wb)
 
 
 # ---- import / export ----
@@ -174,7 +177,124 @@ async def import_workbook(request: Request, file: UploadFile = File(...)) -> dic
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     wb = _books(request).create(title, content, author="import", note=f"Imported {file.filename}")
-    return Workbooks.view(wb)
+    return _books(request).view(wb)
+
+
+# ---- charts ----
+
+
+@public.get("/charts/{wb_id}/{chart_id}/{sig}.png")
+async def chart_png(request: Request, wb_id: str, chart_id: str, sig: str) -> Response:
+    """A chart's picture, drawn from the current data. No key: images can't send one, so the
+    address is signed instead (see app.sheetcharts)."""
+    good = sheetcharts.signature(request.app.state.api_key, wb_id, chart_id)
+    if not hmac.compare_digest(good, sig):
+        raise HTTPException(404, "No such chart")
+    wb = _books(request).db.get(wb_id)
+    if wb is None:
+        raise HTTPException(404, "No such chart")
+    data = book.ensure(wb["data"])
+    vals = book.values(data)
+    for sheet in data["sheets"]:
+        spec = next((c for c in sheet["charts"] if c["id"] == chart_id), None)
+        if spec:
+            tag = sheetcharts.etag(spec, vals[sheet["id"]])
+            headers = {"ETag": f'"{tag}"', "Cache-Control": "private, no-cache",
+                       "X-Content-Type-Options": "nosniff"}  # fmt: skip
+            if request.headers.get("if-none-match") == f'"{tag}"':
+                return Response(status_code=304, headers=headers)
+            png = await asyncio.to_thread(sheetcharts.png, spec, vals[sheet["id"]], tag)
+            return Response(png, media_type="image/png", headers=headers)
+    raise HTTPException(404, "No such chart")
+
+
+# ---- settings and AI ----
+
+
+class SettingsPatch(BaseModel):
+    ai_model: str | None = Field(default=None, max_length=200)
+
+
+@router.get("/settings")
+async def get_settings(request: Request) -> dict:
+    return {
+        "ai_model": _books(request).db.setting("ai_model"),
+        "ai": request.app.state.ai.configured,
+    }
+
+
+@router.put("/settings")
+async def put_settings(request: Request, body: SettingsPatch) -> dict:
+    _books(request).db.set_setting("ai_model", body.ai_model or None)
+    return await get_settings(request)
+
+
+def _ai_error(exc: AIError) -> HTTPException:
+    return HTTPException(503 if "No AI Platform" in str(exc) else 502, str(exc))
+
+
+@router.get("/ai/models")
+async def ai_models(request: Request) -> list[dict]:
+    try:
+        return [{"id": m.id} for m in await request.app.state.ai.chat_models()]
+    except AIError as exc:
+        raise _ai_error(exc) from exc
+
+
+class AiRequest(BaseModel):
+    workbook: str
+    sheet: str | None = None
+    range: str | None = Field(default=None, max_length=40)
+    cell: str | None = Field(default=None, max_length=12)
+    question: str | None = Field(default=None, max_length=4000)
+    instruction: str | None = Field(default=None, max_length=4000)
+
+
+def _ai_target(request: Request, body: AiRequest) -> tuple[dict, dict]:
+    wb = _get(request, body.workbook)
+    book.ensure(wb["data"])
+    try:
+        return wb, book.find_sheet(wb["data"], body.sheet)
+    except BookError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+async def _run_ai(coro) -> dict:
+    try:
+        return await coro
+    except AIError as exc:
+        raise _ai_error(exc) from exc
+
+
+@router.post("/ai/ask")
+async def ai_ask(request: Request, body: AiRequest) -> dict:
+    """Answer a question about the sheet (and the selection)."""
+    if not (body.question or "").strip():
+        raise HTTPException(400, "Ask a question.")
+    wb, sheet = _ai_target(request, body)
+    ai, db = request.app.state.ai, _books(request).db
+    answer = await _run_ai(assist.ask(ai, db, wb, sheet, body.range, body.question.strip()))
+    return {"answer": answer}
+
+
+@router.post("/ai/explain")
+async def ai_explain(request: Request, body: AiRequest) -> dict:
+    """Explain the formula in a cell."""
+    wb, sheet = _ai_target(request, body)
+    ai, db = request.app.state.ai, _books(request).db
+    return {"answer": await _run_ai(assist.explain(ai, db, wb, sheet, body.cell or "A1"))}
+
+
+@router.post("/ai/fill")
+async def ai_fill(request: Request, body: AiRequest) -> dict:
+    """Suggested values for a one-column range, from an instruction. Nothing is written: the
+    grid shows them and writes them when the user accepts."""
+    if not (body.instruction or "").strip() or not body.range:
+        raise HTTPException(400, "Select cells in one column and say what to fill in.")
+    wb, sheet = _ai_target(request, body)
+    ai, db = request.app.state.ai, _books(request).db
+    cells = await _run_ai(assist.fill(ai, db, wb, sheet, body.range, body.instruction.strip()))
+    return {"cells": cells}
 
 
 # ---- live changes ----

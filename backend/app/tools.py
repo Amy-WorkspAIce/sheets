@@ -6,8 +6,9 @@ is what the user sees. Every change is a revision by "amy"; only deleting a work
 """
 
 import time
+import uuid
 
-from app import book
+from app import book, charts, structure
 from app.book import BookError
 from app.formulas import Err, Workbook, addr, col_name, parse_ref
 from app.mcp import McpTool, ToolFailed
@@ -20,7 +21,9 @@ INSTRUCTIONS = (
     "block of rows from a start cell) or set_cells (scattered cells). Text starting with = is a "
     "formula (SUM, AVERAGE, IF, VLOOKUP, XLOOKUP, SUMIF, COUNTIF, ROUND, TODAY... and A1:B9 "
     "ranges, Sheet2!A1 references); prefer formulas over typing computed numbers, so the sheet "
-    "stays live. Every change is saved as a revision the user can undo."
+    "stays live. Rows and columns can be inserted and deleted (formulas follow), ranges "
+    "sorted and filtered, and charts placed on a sheet from a range. Every change is saved "
+    "as a revision the user can undo."
 )
 
 READ_CELLS = 2500
@@ -127,6 +130,27 @@ def tools(books: Workbooks) -> list[McpTool]:
             "Sheets: " + ", ".join(tabs),
             f'Sheet "{sheet["name"]}"',
         ]
+        book.ensure(wb["data"])
+        extras = []
+        if sheet["freeze"]["rows"] or sheet["freeze"]["cols"]:
+            extras.append(
+                f"frozen: {sheet['freeze']['rows']} row(s), {sheet['freeze']['cols']} column(s)"
+            )
+        if sheet["merges"]:
+            extras.append("merged: " + ", ".join(sheet["merges"][:20]))
+        if sheet["filter"]:
+            hidden = structure.hidden_rows(sheet, book.values(wb["data"])[sheet["id"]])
+            extras.append(f"filter on {sheet['filter']['range']} hides {len(hidden)} row(s) in the grid "
+                          "(all rows are shown here)")  # fmt: skip
+        if sheet["cf"]:
+            extras.append(f"{len(sheet['cf'])} conditional format(s)")
+        if sheet["charts"]:
+            extras.append(
+                "charts: "
+                + ", ".join(f'"{c["title"] or c["type"]}" ({c["range"]})' for c in sheet["charts"])
+            )
+        if extras:
+            head.append("Also: " + "; ".join(extras))
         if rng is None:
             return "\n".join(head) + "\n\n(empty sheet)"
         top, left, bottom, right = rng
@@ -348,8 +372,357 @@ def tools(books: Workbooks) -> list[McpTool]:
         books.trash(wb["id"])
         return f'Moved "{wb["title"]}" to the trash (the user can restore it for 30 days).'
 
+    def shape(kind: str, label: str):
+        async def run(args: dict) -> str:
+            wb = get(args)
+            sheet = sheet_of(wb, args)
+            count = int(args.get("count") or 1)
+            if kind.endswith("rows"):
+                at = args.get("row")
+                if not isinstance(at, int) or at < 1:
+                    raise ToolFailed("row is a row number (1 is the first row).")
+                index, where = at - 1, f"row {at}"
+            else:
+                letter = str(args.get("column") or "").upper()
+                if not parse_ref(f"{letter}1"):
+                    raise ToolFailed("column is a column letter, like C.")
+                index, where = parse_ref(f"{letter}1")[1], f"column {letter}"
+            edit(
+                wb,
+                [{"op": kind, "sheet": sheet["id"], "at": index, "count": count}],
+                f"{label} at {where}",
+            )
+            moved = "inserted before" if kind.startswith("insert") else "deleted from"
+            return (f"{count} {'row' if kind.endswith('rows') else 'column'}(s) {moved} {where} in "
+                    f'"{sheet["name"]}"; formulas that pointed past it were updated.')  # fmt: skip
+
+        return run
+
+    async def sort_range(args: dict) -> str:
+        wb = get(args)
+        sheet = sheet_of(wb, args)
+        by = []
+        for b in args.get("by") or []:
+            col = str((b or {}).get("column") or "").upper()
+            if not parse_ref(f"{col}1"):
+                raise ToolFailed('Sort by columns: [{"column": "C", "descending": true}].')
+            by.append({"col": col, "desc": bool(b.get("descending"))})
+        rng_text = str(args.get("range") or "")
+        edit(wb, [{"op": "sort", "sheet": sheet["id"], "range": rng_text, "by": by,
+                   "header": bool(args.get("has_header"))}], f"Sorted {rng_text.upper()}")  # fmt: skip
+        keys = ", ".join(f"{b['col']} {'descending' if b['desc'] else 'ascending'}" for b in by)
+        return f'Sorted {rng_text.upper()} in "{sheet["name"]}" by {keys}.'
+
+    async def set_filter(args: dict) -> str:
+        wb = get(args)
+        sheet = sheet_of(wb, args)
+        crit = {}
+        for c in args.get("conditions") or []:
+            col = str((c or {}).get("column") or "").upper()
+            item = {k: c[k] for k in ("values", "contains", "op", "value") if k in c}
+            crit[col] = item
+        saved = edit(wb, [{"op": "set_filter", "sheet": sheet["id"], "range": args.get("range"),
+                           "criteria": crit}], "Set a filter")  # fmt: skip
+        s2 = next(x for x in saved["data"]["sheets"] if x["id"] == sheet["id"])
+        hidden = structure.hidden_rows(s2, book.values(saved["data"])[sheet["id"]])
+        return (f"Filter set on {s2['filter']['range']}: the grid hides {len(hidden)} row(s). "
+                "The data is unchanged; read_sheet still shows every row.")  # fmt: skip
+
+    async def clear_filter(args: dict) -> str:
+        wb = get(args)
+        sheet = sheet_of(wb, args)
+        edit(wb, [{"op": "clear_filter", "sheet": sheet["id"]}], "Cleared the filter")
+        return f'Cleared the filter on "{sheet["name"]}".'
+
+    async def freeze_panes(args: dict) -> str:
+        wb = get(args)
+        sheet = sheet_of(wb, args)
+        rows, cols = int(args.get("rows") or 0), int(args.get("columns") or 0)
+        edit(
+            wb, [{"op": "freeze", "sheet": sheet["id"], "rows": rows, "cols": cols}], "Froze panes"
+        )
+        return (
+            f"Froze {rows} row(s) and {cols} column(s)." if rows or cols else "Unfroze the panes."
+        )
+
+    async def merge_cells(args: dict) -> str:
+        wb = get(args)
+        sheet = sheet_of(wb, args)
+        rng_text = str(args.get("range") or "")
+        op = "unmerge" if args.get("unmerge") else "merge"
+        edit(
+            wb,
+            [{"op": op, "sheet": sheet["id"], "range": rng_text}],
+            f"{op.title()}d {rng_text.upper()}",
+        )
+        return f"{op.title()}d {rng_text.upper()}." + (
+            "" if op == "unmerge" else " Only the top-left cell keeps its content."
+        )
+
+    async def add_conditional_format(args: dict) -> str:
+        wb = get(args)
+        sheet = sheet_of(wb, args)
+        rule = {
+            k: args[k] for k in ("range", "type", "value", "value2", "low", "high") if k in args
+        }
+        style = {k: args[k] for k in ("background", "text_color", "bold") if k in args}
+        rule["style"] = {
+            "bg": style.get("background"),
+            "color": style.get("text_color"),
+            "b": style.get("bold"),
+        }
+        edit(
+            wb,
+            [{"op": "add_cf", "sheet": sheet["id"], "rule": rule}],
+            f"Conditional format on {args.get('range')}",
+        )
+        return f"Added a {args.get('type')} rule on {str(args.get('range')).upper()}."
+
+    async def clear_conditional_formats(args: dict) -> str:
+        wb = get(args)
+        sheet = sheet_of(wb, args)
+        edit(
+            wb,
+            [{"op": "clear_cf", "sheet": sheet["id"], "range": args.get("range")}],
+            "Cleared conditional formats",
+        )
+        return "Cleared conditional formats" + (
+            f" on {args['range'].upper()}." if args.get("range") else "."
+        )
+
+    async def add_chart(args: dict) -> str:
+        wb = get(args)
+        sheet = sheet_of(wb, args)
+        cid = uuid.uuid4().hex[:8]
+        chart = {"id": cid, "type": args.get("type") or "bar", "range": args.get("range"),
+                 "title": args.get("title"), "anchor": args.get("anchor"),
+                 "series_in": args.get("series_in"), "header": args.get("has_header", True)}  # fmt: skip
+        saved = edit(
+            wb, [{"op": "add_chart", "sheet": sheet["id"], "chart": chart}], "Added a chart"
+        )
+        s2 = next(x for x in saved["data"]["sheets"] if x["id"] == sheet["id"])
+        spec = next(c for c in s2["charts"] if c["id"] == cid)
+        from app import sheetcharts
+
+        labels, series = sheetcharts.data(spec, book.values(saved["data"])[sheet["id"]])
+        what = ", ".join(x["name"] for x in series[:8]) or "no numbers yet"
+        return (f'Added a {spec["type"]} chart (id {cid}) at {spec["anchor"]} on "{sheet["name"]}", '
+                f"from {spec['range']}: {len(labels)} label(s), series {what}. It redraws when the data changes.")  # fmt: skip
+
+    async def list_charts(args: dict) -> str:
+        wb = get(args)
+        book.ensure(wb["data"])
+        out = []
+        for s in wb["data"]["sheets"]:
+            for c in s["charts"]:
+                out.append(
+                    f'- id {c["id"]}: {c["type"]} "{c["title"]}" on "{s["name"]}" from {c["range"]} at {c["anchor"]}'
+                )
+        return "\n".join(out) or "There are no charts in this workbook."
+
+    async def delete_chart(args: dict) -> str:
+        wb = get(args)
+        book.ensure(wb["data"])
+        cid = str(args.get("chart") or "")
+        for s in wb["data"]["sheets"]:
+            if any(c["id"] == cid for c in s["charts"]):
+                edit(wb, [{"op": "delete_chart", "sheet": s["id"], "id": cid}], "Deleted a chart")
+                return f"Deleted chart {cid}."
+        raise ToolFailed(f"No chart {cid}; list_charts shows their ids.")
+
     rng = {"type": "string", "description": "Cells like A1:D20"}
-    return [
+    row = {"type": "integer", "description": "Row number (1 is the first row)"}
+    column = {"type": "string", "description": "Column letter, like C"}
+    count = {"type": "integer", "description": "How many (default 1)"}
+    color = {"type": "string", "description": "Hex color like #1baf7a"}
+    shape_tools = [
+        McpTool(
+            "insert_rows",
+            "Insert rows",
+            "Insert empty rows before a row. Formulas that point at rows below it are updated.",
+            shape("insert_rows", "Inserted rows"),
+            {"workbook": WB, "sheet": SHEET, "row": row, "count": count},
+            ["workbook", "row"],
+        ),
+        McpTool(
+            "delete_rows",
+            "Delete rows",
+            "Delete rows starting at a row. Formulas follow; references "
+            "to deleted cells become #REF!.",
+            shape("delete_rows", "Deleted rows"),
+            {"workbook": WB, "sheet": SHEET, "row": row, "count": count},
+            ["workbook", "row"],
+        ),
+        McpTool(
+            "insert_columns",
+            "Insert columns",
+            "Insert empty columns before a column. Formulas follow.",
+            shape("insert_cols", "Inserted columns"),
+            {"workbook": WB, "sheet": SHEET, "column": column, "count": count},
+            ["workbook", "column"],
+        ),
+        McpTool(
+            "delete_columns",
+            "Delete columns",
+            "Delete columns starting at a column. Formulas follow; "
+            "references to deleted cells become #REF!.",
+            shape("delete_cols", "Deleted columns"),
+            {"workbook": WB, "sheet": SHEET, "column": column, "count": count},
+            ["workbook", "column"],
+        ),
+        McpTool(
+            "sort_range",
+            "Sort a range",
+            "Sort a range's rows by one or more columns (numbers, then "
+            "text, then blanks). Set has_header to keep the first row in place.",
+            sort_range,
+            {
+                "workbook": WB,
+                "sheet": SHEET,
+                "range": rng,
+                "has_header": {"type": "boolean"},
+                "by": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {"column": column, "descending": {"type": "boolean"}},
+                        "required": ["column"],
+                    },
+                },
+            },
+            ["workbook", "range", "by"],
+        ),
+        McpTool(
+            "set_filter",
+            "Filter rows",
+            "Hide rows of a range in the grid (its first row is the header): "
+            "per column, keep certain values, text containing something, or a comparison like "
+            '{"column": "C", "op": ">", "value": 100}. Data is not changed.',
+            set_filter,
+            {
+                "workbook": WB,
+                "sheet": SHEET,
+                "range": rng,
+                "conditions": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "column": column,
+                            "values": {"type": "array", "items": {"type": "string"}},
+                            "contains": {"type": "string"},
+                            "op": {"type": "string", "enum": list(structure.OPS)},
+                            "value": {},
+                        },
+                        "required": ["column"],
+                    },
+                },
+            },
+            ["workbook", "range"],
+        ),
+        McpTool(
+            "clear_filter",
+            "Clear the filter",
+            "Show every row again.",
+            clear_filter,
+            {"workbook": WB, "sheet": SHEET},
+            ["workbook"],
+        ),
+        McpTool(
+            "freeze_panes",
+            "Freeze panes",
+            "Keep the top rows and/or left columns in view while scrolling (0 and 0 unfreezes).",
+            freeze_panes,
+            {
+                "workbook": WB,
+                "sheet": SHEET,
+                "rows": {"type": "integer"},
+                "columns": {"type": "integer"},
+            },
+            ["workbook"],
+        ),
+        McpTool(
+            "merge_cells",
+            "Merge cells",
+            "Merge a range into one cell (only the top-left content is kept), or unmerge it.",
+            merge_cells,
+            {"workbook": WB, "sheet": SHEET, "range": rng, "unmerge": {"type": "boolean"}},
+            ["workbook", "range"],
+        ),
+        McpTool(
+            "add_conditional_format",
+            "Highlight cells",
+            "Color cells by a rule: greater, less, between "
+            "(value, value2), equal, text_contains, blank, not_blank, or color_scale (low and high "
+            "colors from the smallest to the largest number).",
+            add_conditional_format,
+            {
+                "workbook": WB,
+                "sheet": SHEET,
+                "range": rng,
+                "type": {"type": "string", "enum": list(book.CF_TYPES)},
+                "value": {},
+                "value2": {},
+                "background": color,
+                "text_color": color,
+                "bold": {"type": "boolean"},
+                "low": color,
+                "high": color,
+            },
+            ["workbook", "range", "type"],
+        ),
+        McpTool(
+            "clear_conditional_formats",
+            "Clear highlighting",
+            "Remove conditional formats touching a range, or all of a sheet's.",
+            clear_conditional_formats,
+            {"workbook": WB, "sheet": SHEET, "range": rng},
+            ["workbook"],
+        ),
+        McpTool(
+            "add_chart",
+            "Add a chart",
+            "Place a chart on a sheet, drawn from a range and redrawn when "
+            "it changes. With series in columns, the first row names the series and a first column "
+            "of text gives the labels. Types: " + ", ".join(charts.KINDS) + ".",
+            add_chart,
+            {
+                "workbook": WB,
+                "sheet": SHEET,
+                "range": rng,
+                "type": {"type": "string", "enum": list(charts.KINDS)},
+                "title": {"type": "string"},
+                "anchor": {"type": "string", "description": "Top-left cell, like F2"},
+                "series_in": {"type": "string", "enum": ["columns", "rows"]},
+                "has_header": {
+                    "type": "boolean",
+                    "description": "First row holds series names (default true)",
+                },
+            },
+            ["workbook", "range"],
+        ),
+        McpTool(
+            "list_charts",
+            "List charts",
+            "The charts in a workbook, with their ids and ranges.",
+            list_charts,
+            {"workbook": WB},
+            ["workbook"],
+            read_only=True,
+        ),
+        McpTool(
+            "delete_chart",
+            "Delete a chart",
+            "Remove a chart from its sheet.",
+            delete_chart,
+            {
+                "workbook": WB,
+                "chart": {"type": "string", "description": "Chart id from list_charts"},
+            },
+            ["workbook", "chart"],
+        ),
+    ]
+    return shape_tools + [
         McpTool("list_workbooks", "Find workbooks",
                 "List the user's spreadsheets, most recently changed first, or find them by "
                 "words in their title or cells.", list_workbooks,

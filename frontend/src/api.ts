@@ -78,6 +78,16 @@ export class Api {
   revisions = (id: string) => this.request<Revision[]>(`/api/workbooks/${id}/revisions`);
   restoreRevision = (id: string, rev: string) =>
     this.request<Workbook>(`/api/workbooks/${id}/revisions/${rev}/restore`, { method: "POST" });
+  settings = () => this.request<{ ai_model: string | null; ai: boolean }>("/api/settings");
+  saveSettings = (body: { ai_model: string | null }) =>
+    this.request<{ ai_model: string | null; ai: boolean }>("/api/settings", { method: "PUT", body: JSON.stringify(body) });
+  aiModels = () => this.request<{ id: string }[]>("/api/ai/models");
+  aiAsk = (body: { workbook: string; sheet: string; range?: string; question: string }) =>
+    this.request<{ answer: string }>("/api/ai/ask", { method: "POST", body: JSON.stringify(body) });
+  aiExplain = (body: { workbook: string; sheet: string; cell: string }) =>
+    this.request<{ answer: string }>("/api/ai/explain", { method: "POST", body: JSON.stringify(body) });
+  aiFill = (body: { workbook: string; sheet: string; range: string; instruction: string }) =>
+    this.request<{ cells: Record<string, string> }>("/api/ai/fill", { method: "POST", body: JSON.stringify(body) });
   importFile = (file: File) => {
     const form = new FormData();
     form.append("file", file);
@@ -119,6 +129,40 @@ export type Sheet = {
   cells: Record<string, string>;
   styles: Record<string, Style>;
   widths: Record<string, number>;
+  merges: string[];
+  freeze: { rows: number; cols: number };
+  filter: Filter | null;
+  cf: CfRule[];
+  charts: Chart[];
+};
+
+export type Criterion = { values?: string[]; contains?: string; op?: ">" | "<" | ">=" | "<=" | "=" | "<>"; value?: string | number };
+export type Filter = { range: string; criteria: Record<string, Criterion> };
+
+export type CfType = "greater" | "less" | "between" | "equal" | "text_contains" | "blank" | "not_blank" | "color_scale";
+export type CfRule = {
+  id: string;
+  range: string;
+  type: CfType;
+  value?: string | number;
+  value2?: string | number;
+  style?: { bg?: string; color?: string; b?: boolean };
+  low?: string;
+  high?: string;
+};
+
+export type ChartType = "bar" | "horizontal_bar" | "stacked_bar" | "line" | "area" | "pie" | "scatter";
+export type Chart = {
+  id: string;
+  type: ChartType;
+  range: string;
+  title: string;
+  anchor: string;
+  width: number;
+  height: number;
+  series_in: "columns" | "rows";
+  header: boolean;
+  src?: string;
 };
 
 export type Value = string | number | boolean | null;
@@ -136,7 +180,19 @@ export type Op =
   | { op: "add_sheet"; name: string; id?: string }
   | { op: "rename_sheet"; sheet: string; name: string }
   | { op: "delete_sheet"; sheet: string }
-  | { op: "move_sheet"; sheet: string; to: number };
+  | { op: "move_sheet"; sheet: string; to: number }
+  | { op: "insert_rows" | "delete_rows" | "insert_cols" | "delete_cols"; sheet: string; at: number; count: number }
+  | { op: "sort"; sheet: string; range: string; by: { col: string; desc?: boolean }[]; header?: boolean }
+  | { op: "set_filter"; sheet: string; range: string; criteria: Record<string, Criterion> }
+  | { op: "clear_filter"; sheet: string }
+  | { op: "freeze"; sheet: string; rows: number; cols: number }
+  | { op: "merge" | "unmerge"; sheet: string; range: string }
+  | { op: "add_cf"; sheet: string; rule: Partial<CfRule> }
+  | { op: "delete_cf"; sheet: string; id: string }
+  | { op: "clear_cf"; sheet: string; range?: string }
+  | { op: "add_chart"; sheet: string; chart: Partial<Chart> }
+  | { op: "update_chart"; sheet: string; id: string; chart: Partial<Chart> }
+  | { op: "delete_chart"; sheet: string; id: string };
 
 export type Revision = {
   id: string;

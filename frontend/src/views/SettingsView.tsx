@@ -34,6 +34,8 @@ export function SettingsView({ api, onSignOut }: { api: Api; onSignOut: () => vo
         </p>
       </section>
 
+      <AiSettings api={api} />
+
       <section className="card setting">
         <h2>Appearance</h2>
         <div className="segmented" role="group" aria-label="Theme">
@@ -74,5 +76,46 @@ export function SettingsView({ api, onSignOut }: { api: Api; onSignOut: () => vo
         </p>
       </section>
     </div>
+  );
+}
+
+/** Which AI Platform model the grid's AI features use. */
+function AiSettings({ api }: { api: Api }) {
+  const [settings, setSettings] = useState<{ ai_model: string | null; ai: boolean } | null>(null);
+  const [models, setModels] = useState<{ id: string }[]>([]);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    api.settings().then(setSettings).catch(() => {});
+    api.aiModels().then(setModels).catch((e) => setError(e instanceof Error ? e.message : String(e)));
+  }, [api]);
+  if (!settings) return null;
+  return (
+    <section className="card setting">
+      <h2>AI in the grid</h2>
+      {!settings.ai ? (
+        <p className="muted small">
+          Not connected. Installed from the hub next to the AI Platform, Sheets is connected for you; otherwise set AMY_AI_URL and AMY_AI_KEY.
+        </p>
+      ) : (
+        <>
+          <p className="muted small">Ask about your data, explain formulas and fill columns from an instruction (the AI button above the grid).</p>
+          <label className="field">
+            <span className="field-label">Model</span>
+            <select
+              value={settings.ai_model ?? ""}
+              onChange={async (e) => setSettings(await api.saveSettings({ ai_model: e.target.value || null }))}
+            >
+              <option value="">The first available model</option>
+              {models.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.id}
+                </option>
+              ))}
+            </select>
+          </label>
+          {error && <p className="small warn">{error}</p>}
+        </>
+      )}
+    </section>
   );
 }

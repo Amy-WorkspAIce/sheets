@@ -5,7 +5,7 @@ Sheets that **Amy can work in**. Ask in chat ("make a budget for the offsite", "
 by month", "what's the average deal size in the Q3 pipeline?") and Amy finds, reads, fills in and
 calculates with your workbooks. Every change, yours or Amy's, is kept in the workbook's history.
 
-## Features (v0.1)
+## Features (v0.2)
 
 - **Grid**: type values or formulas, select ranges with mouse or Shift+arrows, copy and paste
   (to and from Excel or Google Sheets; formulas pasted here shift their references like in any
@@ -18,6 +18,20 @@ calculates with your workbooks. Every change, yours or Amy's, is kept in the wor
   SQRT POWER IF IFERROR AND OR NOT ISBLANK ISNUMBER ISTEXT ISERROR SUMIF COUNTIF AVERAGEIF VLOOKUP
   HLOOKUP XLOOKUP INDEX MATCH CONCAT TEXTJOIN LEN LEFT RIGHT MID UPPER LOWER PROPER TRIM TODAY NOW
   DATE YEAR MONTH DAY`. Errors show as `#DIV/0!`, `#REF!`, `#NAME?`... with a hint on hover.
+- **Rows and columns**: insert and delete them (right-click a cell or a header); every
+  formula that points past them follows, on every sheet, and references to deleted cells become
+  `#REF!`, as in Excel.
+- **Sort and filter**: sort by a column (A→Z, Z→A); filter a range with a dropdown on each
+  header (pick values, "contains", or a condition like > 100). Filters only hide rows in the
+  grid; the data stays as it is.
+- **Freeze panes** (top rows, left columns), **merged cells**, and **conditional formatting**
+  (greater, less, between, equal, text contains, empty, not empty, color scale). All three
+  survive the trip to and from Excel.
+- **Charts** from a range: columns, bars, stacked, line, area, pie, scatter. They float over
+  the grid (drag to move, drag the corner to resize) and redraw when the data changes.
+- **AI in the grid** (with the AI Platform connected): ask about the data or the selection,
+  have a formula explained, or fill a column from an instruction ("the country of the city in
+  column B"); you see the values before they're written. Pick the model in Settings.
 - **Live**: when Amy changes a workbook you have open, it updates in place. Edits are small
   operations on the latest version, so you and Amy can work at once.
 - **History**: every version, who made it; restore any of them.
@@ -26,8 +40,11 @@ calculates with your workbooks. Every change, yours or Amy's, is kept in the wor
 - **Amy's tools (MCP)** at `/mcp`: `list_workbooks`, `read_sheet` (a grid of computed values
   with column letters and row numbers, plus the formulas), `create_workbook`, `write_cells`
   (a block of rows), `set_cells`, `clear_range`, `format_cells`, `add_sheet`, `rename_sheet`,
-  `delete_sheet`, `rename_workbook`, `calculate` (work out a formula without writing it) and
-  `delete_workbook` (asks first).
+  `delete_sheet`, `rename_workbook`, `calculate` (work out a formula without writing it),
+  `insert_rows`, `delete_rows`, `insert_columns`, `delete_columns`, `sort_range`, `set_filter`,
+  `clear_filter`, `freeze_panes`, `merge_cells`, `add_conditional_format`,
+  `clear_conditional_formats`, `add_chart`, `list_charts`, `delete_chart` and `delete_workbook`
+  (asks first).
 
 ## Install
 
@@ -49,7 +66,7 @@ Then connect it in the AI Platform: *Settings → Connected apps → Add*, URL
 | `AMY_API_KEY` | generated into `/data/secrets/api_key` | Key for the web UI, API and MCP. |
 | `AMY_DATA_DIR` | `/data` | SQLite database and secrets. |
 | `AMY_TRASH_DAYS` | `30` | Days deleted workbooks are kept. |
-| `AMY_AI_URL`, `AMY_AI_KEY` | | The AI Platform, for AI inside the grid (coming). |
+| `AMY_AI_URL`, `AMY_AI_KEY` | | The AI Platform, for AI inside the grid (optional). |
 
 ## API
 
@@ -59,13 +76,17 @@ All under `/api`, with `Authorization: Bearer <key>`:
 |---|---|---|
 | GET/POST | `/api/workbooks` | List (`?q=` searches, `?trash=true`) or create (`{title}`). |
 | GET | `/api/workbooks/{id}` | The workbook (`data`: sheets with typed cells, styles, widths) and every cell's computed `values`. |
-| PATCH | `/api/workbooks/{id}` | `{ops: [...], title?}`: `set`, `style`, `width`, `grow`, `add_sheet`, `rename_sheet`, `delete_sheet`, `move_sheet` (see `app/book.py`). Returns the workbook with values. |
+| PATCH | `/api/workbooks/{id}` | `{ops: [...], title?}`: `set`, `style`, `width`, `grow`, `add_sheet`, `rename_sheet`, `delete_sheet`, `move_sheet`, `insert_rows`, `delete_rows`, `insert_cols`, `delete_cols`, `sort`, `set_filter`, `clear_filter`, `freeze`, `merge`, `unmerge`, `add_cf`, `delete_cf`, `clear_cf`, `add_chart`, `update_chart`, `delete_chart` (see `app/book.py`). Returns the workbook with values. |
 | DELETE | `/api/workbooks/{id}` | Move to trash (`?forever=true` from the trash). |
 | POST | `/api/workbooks/{id}/restore` | Take it out of the trash. |
 | GET | `/api/workbooks/{id}/revisions[/{rev}]` | History; one version with its values. |
 | POST | `/api/workbooks/{id}/revisions/{rev}/restore` | Restore a version (as a new one). |
 | GET | `/api/workbooks/{id}/export?format=xlsx\|csv[&sheet=]` | Download. |
 | POST | `/api/import` | Multipart `file`: .xlsx, .csv, .tsv, .txt. |
+| GET | `/charts/{workbook}/{chart}/{sig}.png` | A chart's picture, drawn from the current data. No key: the address is signed (the workbook view gives each chart its `src`). ETag until the data changes. |
+| GET/PUT | `/api/settings` | `{ai_model}`: the model the grid's AI uses (null: the first available). |
+| GET | `/api/ai/models` | Chat models on the AI Platform. |
+| POST | `/api/ai/ask`, `/api/ai/explain`, `/api/ai/fill` | `{workbook, sheet?, range?, cell?, question?, instruction?}`: an answer, a formula explained, or `{cells}` suggested for a one-column range (not written). |
 | GET | `/api/events[?workbook=id]` | Server-sent events: `{type, workbook, version, by, client}`. |
 | POST | `/mcp` | MCP (Streamable HTTP, JSON responses). |
 

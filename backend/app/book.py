@@ -3,7 +3,12 @@
     {"sheets": [{"id", "name", "rows", "cols",
                  "cells":  {"A1": "what was typed", ...},
                  "styles": {"A1": {"b": true, "i": true, "align": "center", "nf": "currency"}},
-                 "widths": {"A": 160}}]}
+                 "widths": {"A": 160},
+                 "merges": ["A1:C1"], "freeze": {"rows": 1, "cols": 0},
+                 "filter": {"range": "A1:D40", "criteria": {"B": {"values": ["North"]}}} | None,
+                 "cf": [{"id", "range", "type", "value", "value2", "style", "low", "high"}],
+                 "charts": [{"id", "type", "range", "title", "anchor", "width", "height",
+                             "series_in", "header"}]}]}
 
 Cells keep exactly what was typed (formulas start with "="); values are computed on the
 server by ``app.formulas`` and sent alongside. Edits are small operations applied to the
@@ -15,8 +20,9 @@ import copy
 import re
 import uuid
 
-from app import formulas
+from app import charts, formulas, structure
 from app.formulas import addr, col_index, col_name, parse_input, parse_range, parse_ref
+from app.structure import parse_range_text, range_text
 
 DEFAULT_ROWS, DEFAULT_COLS = 100, 26
 MAX_CELLS = 200_000
@@ -37,7 +43,146 @@ def _sid() -> str:
 
 def new_sheet(name: str) -> dict:
     return {"id": _sid(), "name": name, "rows": DEFAULT_ROWS, "cols": DEFAULT_COLS,
-            "cells": {}, "styles": {}, "widths": {}}  # fmt: skip
+            "cells": {}, "styles": {}, "widths": {}, **_extras()}  # fmt: skip
+
+
+def _extras() -> dict:
+    return {"merges": [], "freeze": {"rows": 0, "cols": 0}, "filter": None, "cf": [], "charts": []}
+
+
+def ensure(data: dict) -> dict:
+    """Fill in the parts workbooks saved before v0.2 don't have."""
+    for s in data.get("sheets", []):
+        for k, v in _extras().items():
+            s.setdefault(k, v)
+    return data
+
+
+# ---- the sheet's extras, checked ----
+
+CF_TYPES = ("greater", "less", "between", "equal", "text_contains", "blank", "not_blank",
+            "color_scale")  # fmt: skip
+SERIES_IN = ("columns", "rows")
+HEX = re.compile(r"^#[0-9a-fA-F]{6}$")
+MAX_RULES, MAX_CHARTS, MAX_MERGES = 100, 20, 1000
+
+
+def _range(text, what: str = "range") -> tuple[int, int, int, int]:
+    rng = parse_range_text(str(text or ""))
+    if rng is None:
+        raise BookError(f'"{text}" isn\'t a {what} (like A1:D20).')
+    return rng
+
+
+def _overlap(a, b) -> bool:
+    return not (a[2] < b[0] or b[2] < a[0] or a[3] < b[1] or b[3] < a[1])
+
+
+def _merges(items) -> list[str]:
+    out: list[tuple] = []
+    for m in (items or [])[:MAX_MERGES]:
+        rng = parse_range_text(str(m))
+        if rng and (rng[0], rng[1]) != (rng[2], rng[3]) and not any(_overlap(rng, o) for o in out):
+            out.append(rng)
+    return [range_text(r) for r in out]
+
+
+def _freeze(fz) -> dict:
+    fz = fz if isinstance(fz, dict) else {}
+    try:
+        return {"rows": max(0, min(50, int(fz.get("rows") or 0))),
+                "cols": max(0, min(20, int(fz.get("cols") or 0)))}  # fmt: skip
+    except (TypeError, ValueError) as exc:
+        raise BookError("Freeze takes a number of rows and columns.") from exc
+
+
+def _color(v, what: str) -> str | None:
+    if v in (None, ""):
+        return None
+    if not HEX.match(str(v)):
+        raise BookError(f"{what} is a color like #1baf7a.")
+    return str(v).lower()
+
+
+def cf_rule(rule) -> dict:
+    if not isinstance(rule, dict):
+        raise BookError("A conditional format is an object with range, type and style.")
+    rng = _range(rule.get("range"))
+    kind = rule.get("type")
+    if kind not in CF_TYPES:
+        raise BookError(f"type is one of: {', '.join(CF_TYPES)}.")
+    out: dict = {"id": str(rule.get("id") or _sid())[:16], "range": range_text(rng), "type": kind}
+    if kind in ("greater", "less", "equal", "between", "text_contains"):
+        if rule.get("value") in (None, ""):
+            raise BookError(f"A {kind} rule needs a value.")
+        out["value"] = (
+            structure.criterion_value(rule["value"])
+            if kind != "text_contains"
+            else str(rule["value"])[:200]
+        )
+    if kind == "between":
+        if rule.get("value2") in (None, ""):
+            raise BookError("A between rule needs value and value2.")
+        out["value2"] = structure.criterion_value(rule["value2"])
+    if kind == "color_scale":
+        out["low"] = _color(rule.get("low"), "low") or "#eb6834"
+        out["high"] = _color(rule.get("high"), "high") or "#1baf7a"
+    else:
+        st = rule.get("style") if isinstance(rule.get("style"), dict) else {}
+        style = {k: c for k in ("bg", "color") if (c := _color(st.get(k), k))}
+        if st.get("b"):
+            style["b"] = True
+        if not style:
+            style = {"bg": "#e34948", "color": "#ffffff"}
+        out["style"] = style
+    return out
+
+
+def chart_spec(ch, current: dict | None = None) -> dict:
+    if not isinstance(ch, dict):
+        raise BookError("A chart is an object with type and range.")
+    base = {**(current or {}), **{k: v for k, v in ch.items() if v is not None}}
+    kind = base.get("type") or "bar"
+    if kind not in charts.KINDS:
+        raise BookError(f"Chart type is one of: {', '.join(charts.KINDS)}.")
+    rng = _range(base.get("range"), "range for the chart's data")
+    anchor = parse_ref(str(base.get("anchor") or "")) or (rng[0], rng[3] + 2)
+    series_in = base.get("series_in") or "columns"
+    if series_in not in SERIES_IN:
+        raise BookError("series_in is columns or rows.")
+    try:
+        width = max(200, min(1600, int(base.get("width") or 520)))
+        height = max(150, min(1000, int(base.get("height") or 320)))
+    except (TypeError, ValueError) as exc:
+        raise BookError("width and height are numbers of pixels.") from exc
+    return {"id": str(base.get("id") or _sid())[:16], "type": kind, "range": range_text(rng),
+            "title": str(base.get("title") or "")[:120], "anchor": addr(*anchor), "width": width,
+            "height": height, "series_in": series_in, "header": base.get("header", True) is not False}  # fmt: skip
+
+
+def filter_spec(flt) -> dict | None:
+    if not flt:
+        return None
+    if not isinstance(flt, dict):
+        raise BookError("A filter is an object with a range and criteria per column.")
+    rng = _range(flt.get("range"))
+    crit = {}
+    for letter, c in (flt.get("criteria") or {}).items():
+        letter = str(letter).upper()
+        if not re.fullmatch(r"[A-Z]{1,2}", letter) or not rng[1] <= col_index(letter) <= rng[3]:
+            raise BookError(f"Filter column {letter} isn't in {range_text(rng)}.")
+        if not isinstance(c, dict):
+            continue
+        clean: dict = {}
+        if isinstance(c.get("values"), list):
+            clean["values"] = [str(v)[:200] for v in c["values"][:1000]]
+        if c.get("contains"):
+            clean["contains"] = str(c["contains"])[:200]
+        if c.get("op") in structure.OPS and c.get("value") not in (None, ""):
+            clean["op"], clean["value"] = c["op"], structure.criterion_value(c["value"])
+        if clean:
+            crit[letter] = clean
+    return {"range": range_text(rng), "criteria": crit}
 
 
 def new_book(names: list[str] | None = None) -> dict:
@@ -68,6 +213,18 @@ def normalize(data: dict) -> dict:
             if re.fullmatch(r"[A-Z]{1,2}", str(c)) and isinstance(w, int | float):
                 sheet["widths"][c] = max(30, min(800, int(w)))
         _fit(sheet, int(raw.get("rows") or 0), int(raw.get("cols") or 0))
+        sheet["merges"] = _merges(raw.get("merges"))
+        sheet["freeze"] = _freeze(raw.get("freeze"))
+        for key, clean, limit in (("cf", cf_rule, MAX_RULES), ("charts", chart_spec, MAX_CHARTS)):
+            for item in (raw.get(key) or [])[:limit]:
+                try:
+                    sheet[key].append(clean(item))
+                except BookError:
+                    continue
+        try:
+            sheet["filter"] = filter_spec(raw.get("filter"))
+        except BookError:
+            sheet["filter"] = None
         sheets.append(sheet)
     if not sheets:
         sheets = [new_sheet("Sheet1")]
@@ -148,7 +305,7 @@ def _cell_key(a: str) -> str:
 
 def apply(data: dict, ops: list[dict]) -> dict:
     """A new workbook with the operations applied, in order. Raises BookError."""
-    data = copy.deepcopy(data)
+    data = ensure(copy.deepcopy(data))
     for op in ops:
         kind = op.get("op")
         if kind == "set":  # {"sheet", "cells": {"A1": "raw" | null}}
@@ -212,6 +369,104 @@ def apply(data: dict, ops: list[dict]) -> dict:
             data["sheets"].remove(sheet)
             to = max(0, min(len(data["sheets"]), int(op.get("to") or 0)))
             data["sheets"].insert(to, sheet)
+        elif kind in ("insert_rows", "delete_rows", "insert_cols", "delete_cols"):
+            # {"sheet", "at": 0-based index, "count"}
+            sheet = find_sheet(data, op.get("sheet"))
+            axis = "rows" if kind.endswith("rows") else "cols"
+            try:
+                at, count = int(op.get("at") or 0), int(op.get("count") or 1)
+            except (TypeError, ValueError) as exc:
+                raise BookError("at and count are numbers.") from exc
+            limit = formulas.MAX_ROWS if axis == "rows" else formulas.MAX_COLS
+            if not 1 <= count <= 1000 or not 0 <= at < limit:
+                raise BookError("Insert or delete 1-1000 rows or columns, inside the sheet.")
+            delete = kind.startswith("delete")
+            if delete and at >= sheet[axis]:
+                raise BookError(
+                    f"The sheet has {sheet[axis]} {'rows' if axis == 'rows' else 'columns'}."
+                )
+            if not delete and sheet[axis] + count > limit:
+                raise BookError("That would make the sheet too big.")
+            structure.shift_sheet(data, sheet, axis, at, count, delete)
+        elif kind == "sort":  # {"sheet", "range", "by": [{"col": "B", "desc": false}], "header"}
+            sheet = find_sheet(data, op.get("sheet"))
+            rng = _range(op.get("range"))
+            by = []
+            for b in op.get("by") or []:
+                col = b.get("col") if isinstance(b, dict) else b
+                c = col_index(str(col)) if isinstance(col, str) else int(col)
+                if not rng[1] <= c <= rng[3]:
+                    raise BookError(f"Sort column {col} isn't in {range_text(rng)}.")
+                by.append((c, bool(b.get("desc")) if isinstance(b, dict) else False))
+            if not by:
+                raise BookError("Say which column to sort by.")
+            vals = values(data)[sheet["id"]]
+            structure.sort_rows(sheet, vals, rng, by, bool(op.get("header")))
+        elif kind == "set_filter":  # {"sheet", "range", "criteria"}
+            sheet = find_sheet(data, op.get("sheet"))
+            sheet["filter"] = filter_spec(
+                {"range": op.get("range"), "criteria": op.get("criteria")}
+            )
+        elif kind == "clear_filter":
+            find_sheet(data, op.get("sheet"))["filter"] = None
+        elif kind == "freeze":  # {"sheet", "rows", "cols"}
+            find_sheet(data, op.get("sheet"))["freeze"] = _freeze(op)
+        elif kind == "merge":  # {"sheet", "range"}
+            sheet = find_sheet(data, op.get("sheet"))
+            rng = _range(op.get("range"))
+            if (rng[0], rng[1]) == (rng[2], rng[3]):
+                raise BookError("Merge needs more than one cell.")
+            current = [parse_range_text(m) for m in sheet["merges"]]
+            if any(_overlap(rng, m) for m in current):
+                raise BookError("That overlaps merged cells; unmerge them first.")
+            if len(current) >= MAX_MERGES:
+                raise BookError("Too many merged areas.")
+            # Only the top-left cell's content is kept, as in other spreadsheets.
+            for r in range(rng[0], rng[2] + 1):
+                for c in range(rng[1], rng[3] + 1):
+                    if (r, c) != (rng[0], rng[1]):
+                        sheet["cells"].pop(addr(r, c), None)
+            sheet["merges"].append(range_text(rng))
+        elif kind == "unmerge":  # {"sheet", "range"}: every merge touching it
+            sheet = find_sheet(data, op.get("sheet"))
+            rng = _range(op.get("range"))
+            sheet["merges"] = [m for m in sheet["merges"] if not _overlap(parse_range_text(m), rng)]
+        elif kind == "add_cf":  # {"sheet", "rule"}
+            sheet = find_sheet(data, op.get("sheet"))
+            if len(sheet["cf"]) >= MAX_RULES:
+                raise BookError(f"A sheet holds at most {MAX_RULES} conditional formats.")
+            sheet["cf"].append(cf_rule(op.get("rule")))
+        elif kind == "delete_cf":  # {"sheet", "id"}
+            sheet = find_sheet(data, op.get("sheet"))
+            sheet["cf"] = [r for r in sheet["cf"] if r["id"] != op.get("id")]
+        elif kind == "clear_cf":  # {"sheet", "range"?}: rules touching the range, or all
+            sheet = find_sheet(data, op.get("sheet"))
+            if op.get("range"):
+                rng = _range(op["range"])
+                sheet["cf"] = [
+                    r for r in sheet["cf"] if not _overlap(parse_range_text(r["range"]), rng)
+                ]
+            else:
+                sheet["cf"] = []
+        elif kind == "add_chart":  # {"sheet", "chart"}
+            sheet = find_sheet(data, op.get("sheet"))
+            if len(sheet["charts"]) >= MAX_CHARTS:
+                raise BookError(f"A sheet holds at most {MAX_CHARTS} charts.")
+            spec = chart_spec(op.get("chart"))
+            if any(c["id"] == spec["id"] for c in sheet["charts"]):
+                raise BookError("There is already a chart with that id.")
+            sheet["charts"].append(spec)
+        elif kind == "update_chart":  # {"sheet", "id", "chart": {fields}}
+            sheet = find_sheet(data, op.get("sheet"))
+            i = next((i for i, c in enumerate(sheet["charts"]) if c["id"] == op.get("id")), None)
+            if i is None:
+                raise BookError(f"No chart {op.get('id')!r} on this sheet.")
+            sheet["charts"][i] = chart_spec(
+                {**(op.get("chart") or {}), "id": op["id"]}, sheet["charts"][i]
+            )
+        elif kind == "delete_chart":  # {"sheet", "id"}
+            sheet = find_sheet(data, op.get("sheet"))
+            sheet["charts"] = [c for c in sheet["charts"] if c["id"] != op.get("id")]
         else:
             raise BookError(f"Unknown operation {kind!r}.")
     if sum(len(s["cells"]) for s in data["sheets"]) > MAX_CELLS:
@@ -287,5 +542,5 @@ def auto_format(raw: str) -> str | None:
     return parse_input(raw)[1]
 
 
-__all__ = ["BookError", "apply", "block", "col_index", "col_name", "find_sheet", "new_book",
-           "normalize", "range_of", "shown", "text", "used_range", "values"]  # fmt: skip
+__all__ = ["BookError", "apply", "block", "col_index", "col_name", "ensure", "find_sheet",
+           "new_book", "normalize", "range_of", "shown", "text", "used_range", "values"]  # fmt: skip

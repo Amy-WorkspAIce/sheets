@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Route } from "../App";
-import { ago, whoDid, type Api, type NumberFormat, type Op, type Revision, type Sheet, type Style, type Workbook } from "../api";
+import { ago, whoDid, type Api, type Chart, type Criterion, type NumberFormat, type Op, type Revision, type Sheet, type Style, type Workbook } from "../api";
 import { follow } from "../events";
 import {
   addr,
@@ -9,7 +9,6 @@ import {
   colName,
   display,
   isError,
-
   parseTsv,
   rectName,
   rectOf,
@@ -18,6 +17,7 @@ import {
   type Rect,
 } from "../grid";
 import { Icon, type IconName } from "../icons";
+import { AiPanel, cfLooks, ChartDialog, ChartLayer, CfDialog, ContextMenu, FilterMenu, parseRange, rowPasses, type MenuItem } from "./GridExtras";
 
 type Props = { api: Api; id: string; onError: (e: unknown) => void; go: (r: Route) => void };
 
@@ -32,6 +32,9 @@ type Pos = [number, number];
 type Editing = { r: number; c: number; text: string; from: "cell" | "bar" };
 type Change = { forward: Op[]; backward: Op[] };
 type Clip = { text: string; rows: string[][]; origin: Pos };
+type Menu = { x: number; y: number; items: MenuItem[] };
+type FilterOpen = { x: number; y: number; letter: string };
+const STRUCTURAL = new Set(["insert_rows", "delete_rows", "insert_cols", "delete_cols", "sort", "merge", "unmerge"]);
 
 const FORMATS: [NumberFormat, string][] = [
   ["general", "Automatic"],
@@ -90,6 +93,10 @@ export function GridView({ api, id, onError, go }: Props) {
   const [panel, setPanel] = useState(false);
   const [view, setView] = useState({ top: 0, height: 800 });
   const [dragWidth, setDragWidth] = useState<{ col: string; px: number } | null>(null);
+  const [menu, setMenu] = useState<Menu | null>(null);
+  const [filterOpen, setFilterOpen] = useState<FilterOpen | null>(null);
+  const [dialog, setDialog] = useState<"cf" | "chart" | null>(null);
+  const [aiOpen, setAiOpen] = useState(false);
 
   const scroller = useRef<HTMLDivElement>(null);
   const gridEl = useRef<HTMLDivElement>(null);
@@ -150,6 +157,11 @@ export function GridView({ api, id, onError, go }: Props) {
   const send = useCallback(
     (ops: Op[], extra: { title?: string } = {}, record: Op[] | null = null) => {
       if (!ops.length && !extra.title) return;
+      if (ops.some((o) => STRUCTURAL.has(o.op))) {
+        // Rows and cells moved: old undo steps would land in the wrong places. History keeps it.
+        history.current = { undo: [], redo: [] };
+        record = null;
+      }
       if (record) {
         history.current.undo.push({ forward: ops, backward: record });
         history.current.undo.splice(0, history.current.undo.length - 200);
@@ -231,7 +243,7 @@ export function GridView({ api, id, onError, go }: Props) {
     if (!e) return;
     setEditing(null);
     if (e.text !== rawAt(e.r, e.c)) setCells({ [addr(e.r, e.c)]: e.text });
-    if (move) moveTo([e.r + move[0], e.c + move[1]]);
+    if (move) moveTo([move[0] ? stepRow(e.r, move[0]) : e.r, e.c + move[1]]);
     gridEl.current?.focus();
   }
 
@@ -242,11 +254,29 @@ export function GridView({ api, id, onError, go }: Props) {
 
   function moveTo(p: Pos, extend = false) {
     if (!sheet) return;
-    const r = Math.max(0, Math.min(sheet.rows - 1, p[0]));
-    const c = Math.max(0, Math.min(sheet.cols - 1, p[1]));
+    let r = Math.max(0, Math.min(sheet.rows - 1, p[0]));
+    let c = Math.max(0, Math.min(sheet.cols - 1, p[1]));
+    const m = !extend && merges.covered.get(addr(r, c));
+    if (m) [r, c] = [m.top, m.left];
     setFocus([r, c]);
     if (!extend) setAnchor([r, c]);
     reveal(r, c);
+  }
+
+  /** The row ``steps`` displayed rows away (hidden rows are skipped). */
+  function stepRow(r: number, steps: number) {
+    const i = Math.max(0, Math.min(order.length - 1, posOf(r) + steps));
+    return order[i] ?? r;
+  }
+
+  function arrow(dr: number, dc: number, far: boolean, extend: boolean) {
+    const [r, c] = focus;
+    const m = merges.anchors.get(addr(r, c));
+    if (far) return moveTo([dr ? order[dr > 0 ? order.length - 1 : 0] : r, dc ? (dc > 0 ? (sheet?.cols ?? 1) - 1 : 0) : c], extend);
+    // Leaving a merged area steps past all of it.
+    const fromR = m && dr > 0 ? m.bottom : r;
+    const fromC = m && dc > 0 ? m.right : c;
+    moveTo([dr ? stepRow(fromR, dr) : r, fromC + dc], extend);
   }
 
   const widthOf = useCallback(
@@ -261,15 +291,19 @@ export function GridView({ api, id, onError, go }: Props) {
   function reveal(r: number, c: number) {
     const el = scroller.current;
     if (!el) return;
-    const top = r * ROW_H;
-    const head = ROW_H;
-    if (top < el.scrollTop) el.scrollTop = top;
-    else if (top + ROW_H > el.scrollTop + el.clientHeight - head) el.scrollTop = top + ROW_H - el.clientHeight + head + 2;
-    let left = 0;
-    for (let i = 0; i < c; i++) left += widthOf(i);
-    const w = widthOf(c);
-    if (left < el.scrollLeft) el.scrollLeft = left;
-    else if (left + w > el.scrollLeft + el.clientWidth - HEAD_W) el.scrollLeft = left + w - el.clientWidth + HEAD_W + 2;
+    if (r >= frozenRows) {
+      const top = rowTop(r); // in the grid, header included
+      const stuck = ROW_H * (1 + frozenRows);
+      if (top - stuck < el.scrollTop) el.scrollTop = top - stuck;
+      else if (top + ROW_H > el.scrollTop + el.clientHeight) el.scrollTop = top + ROW_H - el.clientHeight + 2;
+    }
+    if (c >= frozenCols) {
+      const left = colStarts[c] ?? HEAD_W;
+      const stuck = colStarts[frozenCols] ?? HEAD_W;
+      const w = widthOf(c);
+      if (left - stuck < el.scrollLeft) el.scrollLeft = left - stuck;
+      else if (left + w > el.scrollLeft + el.clientWidth) el.scrollLeft = left + w - el.clientWidth + 2;
+    }
   }
 
   // ---- keyboard ----
@@ -298,15 +332,14 @@ export function GridView({ api, id, onError, go }: Props) {
     } else if (k.startsWith("Arrow")) {
       e.preventDefault();
       const d: Record<string, Pos> = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] };
-      const step = mod ? 1000000 : 1;
-      moveTo([focus[0] + d[k][0] * step, focus[1] + d[k][1] * step], e.shiftKey);
+      arrow(d[k][0], d[k][1], mod, e.shiftKey);
     } else if (k === "Enter") {
       e.preventDefault();
-      if (e.shiftKey) moveTo([r - 1, c]);
+      if (e.shiftKey) moveTo([stepRow(r, -1), c]);
       else startEdit();
     } else if (k === "Tab") {
       e.preventDefault();
-      moveTo([r, c + (e.shiftKey ? -1 : 1)]);
+      arrow(0, e.shiftKey ? -1 : 1, false, false);
     } else if (k === "F2") {
       e.preventDefault();
       startEdit();
@@ -318,7 +351,7 @@ export function GridView({ api, id, onError, go }: Props) {
     } else if (k === "PageDown" || k === "PageUp") {
       e.preventDefault();
       const page = Math.max(1, Math.floor((scroller.current?.clientHeight ?? 600) / ROW_H) - 2);
-      moveTo([r + (k === "PageDown" ? page : -page), c], e.shiftKey);
+      moveTo([stepRow(r, k === "PageDown" ? page : -page), c], e.shiftKey);
     } else if (k === "Home") {
       e.preventDefault();
       moveTo([mod ? 0 : r, 0], e.shiftKey);
@@ -410,8 +443,12 @@ export function GridView({ api, id, onError, go }: Props) {
       return;
     }
     if (ed) commit(null);
+    const m = merges.covered.get(addr(r, c)) ?? merges.anchors.get(addr(r, c));
     if (e.shiftKey) setFocus([r, c]);
-    else {
+    else if (m) {
+      setAnchor([m.top, m.left]);
+      setFocus([m.bottom, m.right]);
+    } else {
       setAnchor([r, c]);
       setFocus([r, c]);
     }
@@ -446,6 +483,149 @@ export function GridView({ api, id, onError, go }: Props) {
     };
     addEventListener("mousemove", move);
     addEventListener("mouseup", up);
+  }
+
+  // ---- structure, filters, charts ----
+
+  function usedRect(): Rect | null {
+    let rect: Rect | null = null;
+    for (const a of Object.keys(sheet?.cells ?? {})) {
+      const p = /^([A-Z]+)(\d+)$/.exec(a);
+      if (!p) continue;
+      const r = Number(p[2]) - 1;
+      const c = p[1].split("").reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0) - 1;
+      rect = rect ? { top: Math.min(rect.top, r), left: Math.min(rect.left, c), bottom: Math.max(rect.bottom, r), right: Math.max(rect.right, c) } : { top: r, left: c, bottom: r, right: c };
+    }
+    return rect;
+  }
+
+  /** What sorting by a column covers: the filter's range, a selection of rows, or the data. */
+  function sortTarget(): { range: string; header: boolean } | null {
+    if (sheet?.filter) return { range: sheet.filter.range, header: true };
+    if (sel.bottom > sel.top) return { range: rectName(sel), header: false };
+    const used = usedRect();
+    if (!used) return null;
+    const headerText = Array.from({ length: used.right - used.left + 1 }, (_, i) => values[addr(used.top, used.left + i)]).every((v) => v === undefined || v === null || typeof v === "string");
+    return { range: rectName(used), header: headerText && used.bottom > used.top };
+  }
+
+  function sortBy(col: number, desc: boolean) {
+    const t = sortTarget();
+    if (!sheet || !t) return;
+    send([{ op: "sort", sheet: sheet.id, range: t.range, header: t.header, by: [{ col: colName(col), desc }] }]);
+  }
+
+  function shape(op: "insert_rows" | "delete_rows" | "insert_cols" | "delete_cols", at: number, count: number) {
+    if (sheet) send([{ op, sheet: sheet.id, at, count }]);
+  }
+
+  function toggleFilter() {
+    if (!sheet) return;
+    if (sheet.filter) return send([{ op: "clear_filter", sheet: sheet.id }]);
+    const rng = sel.bottom > sel.top ? sel : usedRect();
+    if (rng) send([{ op: "set_filter", sheet: sheet.id, range: rectName(rng), criteria: {} }]);
+  }
+
+  function setCriterion(letter: string, c: Criterion | null) {
+    if (!sheet?.filter) return;
+    const criteria = { ...sheet.filter.criteria };
+    if (c) criteria[letter] = c;
+    else delete criteria[letter];
+    send([{ op: "set_filter", sheet: sheet.id, range: sheet.filter.range, criteria }]);
+  }
+
+  function toggleMerge() {
+    if (!sheet) return;
+    const inside = sheet.merges.some((m) => {
+      const r = parseRange(m);
+      return r && !(r.bottom < sel.top || sel.bottom < r.top || r.right < sel.left || sel.right < r.left);
+    });
+    if (inside) send([{ op: "unmerge", sheet: sheet.id, range: rectName(sel) }]);
+    else if (sel.bottom > sel.top || sel.right > sel.left) send([{ op: "merge", sheet: sheet.id, range: rectName(sel) }]);
+  }
+
+  function freeze(rows: number, cols: number) {
+    if (sheet) send([{ op: "freeze", sheet: sheet.id, rows, cols }]);
+  }
+
+  function updateChart(id: string, chart: Partial<Chart>) {
+    if (sheet) send([{ op: "update_chart", sheet: sheet.id, id, chart }]);
+  }
+
+  function cellMenu(e: React.MouseEvent, r: number, c: number) {
+    e.preventDefault();
+    if (!sheet) return;
+    if (!(r >= sel.top && r <= sel.bottom && c >= sel.left && c <= sel.right)) {
+      setAnchor([r, c]);
+      setFocus([r, c]);
+    }
+    const s = r >= sel.top && r <= sel.bottom && c >= sel.left && c <= sel.right ? sel : { top: r, left: c, bottom: r, right: c };
+    const nRows = s.bottom - s.top + 1;
+    const nCols = s.right - s.left + 1;
+    const formula = (sheet.cells[addr(r, c)] ?? "").startsWith("=");
+    setMenu({
+      x: e.clientX,
+      y: e.clientY,
+      items: [
+        { label: `Insert ${nRows > 1 ? `${nRows} rows` : "row"} above`, run: () => shape("insert_rows", s.top, nRows) },
+        { label: `Insert ${nRows > 1 ? `${nRows} rows` : "row"} below`, run: () => shape("insert_rows", s.bottom + 1, nRows) },
+        { label: `Insert ${nCols > 1 ? `${nCols} columns` : "column"} left`, run: () => shape("insert_cols", s.left, nCols) },
+        { label: `Insert ${nCols > 1 ? `${nCols} columns` : "column"} right`, run: () => shape("insert_cols", s.right + 1, nCols) },
+        { label: `Delete ${nRows > 1 ? `rows ${s.top + 1}-${s.bottom + 1}` : `row ${s.top + 1}`}`, run: () => shape("delete_rows", s.top, nRows), danger: true },
+        { label: `Delete ${nCols > 1 ? `columns ${colName(s.left)}-${colName(s.right)}` : `column ${colName(s.left)}`}`, run: () => shape("delete_cols", s.left, nCols), danger: true },
+        "sep",
+        { label: `Sort A → Z by column ${colName(c)}`, run: () => sortBy(c, false) },
+        { label: `Sort Z → A by column ${colName(c)}`, run: () => sortBy(c, true) },
+        { label: sheet.filter ? "Remove filter" : "Create a filter", run: toggleFilter },
+        "sep",
+        { label: merges.anchors.has(addr(s.top, s.left)) || merges.covered.has(addr(r, c)) ? "Unmerge cells" : "Merge cells", run: toggleMerge, disabled: nRows * nCols < 2 && !merges.anchors.has(addr(r, c)) && !merges.covered.has(addr(r, c)) },
+        { label: `Freeze up to ${addr(r, c)}`, run: () => freeze(r, c), disabled: r === 0 && c === 0 },
+        { label: "Unfreeze", run: () => freeze(0, 0), disabled: !frozenRows && !frozenCols },
+        "sep",
+        { label: "Insert chart…", run: () => setDialog("chart") },
+        { label: "Conditional formatting…", run: () => setDialog("cf") },
+        { label: formula ? `Explain ${addr(r, c)} with AI` : "Ask AI about this…", run: () => setAiOpen(true) },
+      ],
+    });
+  }
+
+  function rowMenu(e: React.MouseEvent, r: number) {
+    e.preventDefault();
+    const rows = r >= sel.top && r <= sel.bottom && sel.left === 0 ? sel.bottom - sel.top + 1 : 1;
+    const top = rows > 1 ? sel.top : r;
+    setMenu({
+      x: e.clientX,
+      y: e.clientY,
+      items: [
+        { label: "Insert row above", run: () => shape("insert_rows", top, rows) },
+        { label: "Insert row below", run: () => shape("insert_rows", top + rows, rows) },
+        { label: rows > 1 ? `Delete rows ${top + 1}-${top + rows}` : `Delete row ${r + 1}`, run: () => shape("delete_rows", top, rows), danger: true },
+        "sep",
+        { label: `Freeze rows 1-${r + 1}`, run: () => freeze(r + 1, frozenCols) },
+        { label: "Unfreeze rows", run: () => freeze(0, frozenCols), disabled: !frozenRows },
+      ],
+    });
+  }
+
+  function colMenu(e: React.MouseEvent, c: number) {
+    e.preventDefault();
+    const n = c >= sel.left && c <= sel.right && sel.top === 0 ? sel.right - sel.left + 1 : 1;
+    const left = n > 1 ? sel.left : c;
+    setMenu({
+      x: e.clientX,
+      y: e.clientY,
+      items: [
+        { label: "Insert column left", run: () => shape("insert_cols", left, n) },
+        { label: "Insert column right", run: () => shape("insert_cols", left + n, n) },
+        { label: n > 1 ? `Delete columns ${colName(left)}-${colName(left + n - 1)}` : `Delete column ${colName(c)}`, run: () => shape("delete_cols", left, n), danger: true },
+        "sep",
+        { label: "Sort A → Z", run: () => sortBy(c, false) },
+        { label: "Sort Z → A", run: () => sortBy(c, true) },
+        "sep",
+        { label: `Freeze columns A-${colName(c)}`, run: () => freeze(frozenRows, c + 1) },
+        { label: "Unfreeze columns", run: () => freeze(frozenRows, 0), disabled: !frozenCols },
+      ],
+    });
   }
 
   // ---- sheets ----
@@ -490,14 +670,179 @@ export function GridView({ api, id, onError, go }: Props) {
 
   const cols = useMemo(() => Array.from({ length: sheet?.cols ?? 0 }, (_, c) => c), [sheet?.cols]);
 
+  // Column edges (x of each column's left side, header included).
+  const colStarts = useMemo(() => {
+    const out = [HEAD_W];
+    for (let c = 0; c < (sheet?.cols ?? 0); c++) out.push(out[c] + widthOf(c));
+    return out;
+  }, [sheet?.cols, widthOf]);
+
+  // Rows in display order: frozen rows first (always shown), then the rows the filter keeps.
+  const frozenRows = Math.min(sheet?.freeze?.rows ?? 0, sheet?.rows ?? 0);
+  const frozenCols = Math.min(sheet?.freeze?.cols ?? 0, sheet?.cols ?? 0);
+  const filterRect = sheet?.filter ? parseRange(sheet.filter.range) : null;
+  const { order, pos } = useMemo(() => {
+    const n = sheet?.rows ?? 0;
+    const crit = sheet?.filter?.criteria ?? {};
+    const active = !!filterRect && Object.keys(crit).length > 0;
+    const out: number[] = [];
+    for (let r = 0; r < n; r++) {
+      if (r >= frozenRows && active && r > filterRect!.top && r <= filterRect!.bottom && !rowPasses(values, r, crit)) continue;
+      out.push(r);
+    }
+    const p = new Map<number, number>();
+    out.forEach((r, i) => p.set(r, i));
+    return { order: out, pos: p };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sheet?.rows, sheet?.filter, frozenRows, values]);
+
+  /** A row's display index; a hidden row counts as the next row shown. */
+  const posOf = useCallback(
+    (r: number) => {
+      const i = pos.get(r);
+      if (i !== undefined) return i;
+      let lo = 0;
+      let hi = order.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (order[mid] < r) lo = mid + 1;
+        else hi = mid;
+      }
+      return lo;
+    },
+    [pos, order],
+  );
+  const rowTop = useCallback((r: number) => ROW_H * (1 + posOf(r)), [posOf]);
+  const cellAt = useCallback(
+    (x: number, y: number): Pos => {
+      let c = 0;
+      while (c < colStarts.length - 2 && colStarts[c + 1] <= x) c++;
+      const i = Math.max(0, Math.min(order.length - 1, Math.floor(y / ROW_H) - 1));
+      return [order[i] ?? 0, c];
+    },
+    [colStarts, order],
+  );
+
+  // Merged areas: their top-left cell draws the whole area; the others are covered.
+  const merges = useMemo(() => {
+    const anchors = new Map<string, Rect>();
+    const covered = new Map<string, Rect>();
+    for (const m of sheet?.merges ?? []) {
+      const rng = parseRange(m);
+      if (!rng) continue;
+      anchors.set(addr(rng.top, rng.left), rng);
+      for (const [r, c] of cellsIn(rng)) if (r !== rng.top || c !== rng.left) covered.set(addr(r, c), rng);
+    }
+    return { anchors, covered };
+  }, [sheet?.merges]);
+
+  const looks = useMemo(() => (sheet ? cfLooks(sheet, values) : {}), [sheet, values]);
+
   if (!wb || !sheet) return <div className="page muted">Loading…</div>;
 
+  const body = order.length - frozenRows; // rows below the frozen ones that are shown
   const first = Math.max(0, Math.floor(view.top / ROW_H) - OVERSCAN);
-  const last = Math.min(sheet.rows - 1, Math.ceil((view.top + view.height) / ROW_H) + OVERSCAN);
+  const last = Math.min(body - 1, Math.ceil((view.top + view.height) / ROW_H) + OVERSCAN);
   const focusAddr = addr(focus[0], focus[1]);
   const focusStyle = sheet.styles[focusAddr] ?? {};
   const barText = editing ? editing.text : rawAt(focus[0], focus[1]);
-  const totalW = HEAD_W + cols.reduce((sum, c) => sum + widthOf(c), 0);
+  const totalW = colStarts[colStarts.length - 1] ?? HEAD_W;
+  const filterTop = filterRect?.top;
+
+  const renderRow = (r: number, stickTop?: number) => (
+    <div key={r} className={`grid-row ${stickTop !== undefined ? "frozen-row" : ""}`} style={{ height: ROW_H, ...(stickTop !== undefined ? { position: "sticky", top: stickTop, zIndex: 3 } : {}) }}>
+      <div
+        className={`grid-rowhead ${r >= sel.top && r <= sel.bottom ? "on" : ""}`}
+        style={{ width: HEAD_W }}
+        onContextMenu={(e) => rowMenu(e, r)}
+        onMouseDown={(e) => {
+          if (e.button !== 0) return;
+          if (e.shiftKey) setFocus([r, sheet.cols - 1]);
+          else {
+            setAnchor([r, 0]);
+            setFocus([r, sheet.cols - 1]);
+          }
+          e.preventDefault();
+          gridEl.current?.focus();
+        }}
+      >
+        {r + 1}
+      </div>
+      {cols.map((c) => {
+        const a = addr(r, c);
+        const v = values[a];
+        const st = sheet.styles[a];
+        const look = looks[a];
+        const inSel = r >= sel.top && r <= sel.bottom && c >= sel.left && c <= sel.right;
+        const isFocus = r === focus[0] && c === focus[1];
+        const isEditing = editing?.from === "cell" && editing.r === r && editing.c === c;
+        const merged = merges.anchors.get(a);
+        const covered = merges.covered.has(a);
+        const frozen = c < frozenCols;
+        const filterHead = filterRect && r === filterTop && c >= filterRect.left && c <= filterRect.right;
+        const active = filterHead && sheet.filter?.criteria[colName(c)];
+        const cellStyle: React.CSSProperties = {
+          textAlign: alignOf(v, st),
+          fontWeight: st?.b || look?.b ? 700 : undefined,
+          fontStyle: st?.i ? "italic" : undefined,
+          background: look?.bg,
+          color: look?.color,
+        };
+        const content = isEditing ? (
+          <input
+            ref={cellInput}
+            className="cell-input"
+            value={editing.text}
+            onChange={(e) => setEditing({ ...editing, text: e.target.value })}
+            onKeyDown={onEditKey}
+            onBlur={() => editingRef.current?.from === "cell" && commit(null)}
+          />
+        ) : (
+          display(v, st?.nf)
+        );
+        return (
+          <div
+            key={c}
+            className={`grid-cell ${inSel ? "sel" : ""} ${isFocus ? "focus" : ""} ${isError(v) ? "err" : ""} ${covered ? "covered" : ""} ${merged ? "merge-anchor" : ""} ${frozen ? "frozen-col" : ""}`}
+            style={{
+              width: widthOf(c),
+              ...(merged ? {} : cellStyle),
+              ...(frozen ? { position: "sticky", left: colStarts[c], zIndex: merged ? 3 : 2 } : merged ? { zIndex: 1 } : {}),
+            }}
+            onMouseDown={(e) => onCellDown(e, r, c)}
+            onMouseEnter={() => selecting.current && setFocus([r, c])}
+            onDoubleClick={() => startEdit()}
+            onContextMenu={(e) => cellMenu(e, r, c)}
+            title={isError(v) ? errorHelp(String(v)) : undefined}
+          >
+            {merged ? (
+              <div
+                className={`merge-box ${inSel ? "sel" : ""} ${isFocus ? "focus" : ""}`}
+                style={{ ...cellStyle, width: colStarts[merged.right + 1] - colStarts[merged.left], height: rowTop(merged.bottom) + ROW_H - rowTop(merged.top) }}
+              >
+                {content}
+              </div>
+            ) : covered ? null : (
+              content
+            )}
+            {filterHead && (
+              <button
+                className={`filter-btn ${active ? "on" : ""}`}
+                aria-label={`Filter column ${colName(c)}`}
+                onMouseDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  const b = (e.currentTarget as HTMLElement).getBoundingClientRect();
+                  setFilterOpen({ x: b.left, y: b.bottom + 2, letter: colName(c) });
+                }}
+              >
+                ▾
+              </button>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
 
   // Sum / average / count of the selection, like the status bar in other spreadsheets.
   let count = 0;
@@ -561,6 +906,39 @@ export function GridView({ api, id, onError, go }: Props) {
           {tool("alignCenter", "Center", () => setStyles({ align: "center" }), focusStyle.align === "center")}
           {tool("alignRight", "Align right", () => setStyles({ align: "right" }), focusStyle.align === "right")}
         </span>
+        <span className="tool-group">
+          {tool(null, "Merge or unmerge the selection", toggleMerge, merges.anchors.has(addr(sel.top, sel.left)), "Merge", "wide")}
+          {tool(null, sheet.filter ? "Remove the filter" : "Filter the selection or the data", toggleFilter, !!sheet.filter, "Filter", "wide")}
+          {tool(null, `Sort A → Z by column ${colName(focus[1])}`, () => sortBy(focus[1], false), false, "A→Z", "wide")}
+          {tool(null, "Conditional formatting", () => setDialog("cf"), false, "Rules", "wide")}
+          {tool(null, "Insert a chart from the selection", () => setDialog("chart"), false, "Chart", "wide")}
+        </span>
+        <select
+          aria-label="Freeze"
+          title="Freeze rows and columns"
+          value={frozenRows || frozenCols ? "custom" : "none"}
+          onChange={(e) => {
+            const v = e.target.value;
+            if (v === "none") freeze(0, 0);
+            else if (v === "row") freeze(1, frozenCols);
+            else if (v === "col") freeze(frozenRows, 1);
+            else if (v === "here") freeze(focus[0], focus[1]);
+            gridEl.current?.focus();
+          }}
+        >
+          <option value="none">No freeze</option>
+          <option value="row">Freeze row 1</option>
+          <option value="col">Freeze column A</option>
+          <option value="here">Freeze up to {addr(focus[0], focus[1])}</option>
+          {(frozenRows > 0 || frozenCols > 0) && (
+            <option value="custom" disabled>
+              Frozen: {frozenRows} row(s), {frozenCols} col(s)
+            </option>
+          )}
+        </select>
+        <button className={`secondary ai-toggle ${aiOpen ? "active" : ""}`} onClick={() => setAiOpen((o) => !o)} title="Ask AI, explain a formula, fill a column">
+          AI
+        </button>
         <select
           aria-label="Number format"
           value={focusStyle.nf ?? "general"}
@@ -614,8 +992,10 @@ export function GridView({ api, id, onError, go }: Props) {
                 <div
                   key={c}
                   className={`grid-colhead ${c >= sel.left && c <= sel.right ? "on" : ""}`}
-                  style={{ width: widthOf(c) }}
+                  style={{ width: widthOf(c), ...(c < frozenCols ? { position: "sticky", left: colStarts[c], zIndex: 5 } : {}) }}
+                  onContextMenu={(e) => colMenu(e, c)}
                   onMouseDown={(e) => {
+                    if (e.button !== 0) return;
                     if (e.shiftKey) setFocus([sheet.rows - 1, c]);
                     else {
                       setAnchor([0, c]);
@@ -630,65 +1010,11 @@ export function GridView({ api, id, onError, go }: Props) {
                 </div>
               ))}
             </div>
+            {order.slice(0, frozenRows).map((r, i) => renderRow(r, ROW_H * (1 + i)))}
             <div style={{ height: first * ROW_H }} />
-            {Array.from({ length: last - first + 1 }, (_, i) => first + i).map((r) => (
-              <div key={r} className="grid-row" style={{ height: ROW_H }}>
-                <div
-                  className={`grid-rowhead ${r >= sel.top && r <= sel.bottom ? "on" : ""}`}
-                  style={{ width: HEAD_W }}
-                  onMouseDown={(e) => {
-                    if (e.shiftKey) setFocus([r, sheet.cols - 1]);
-                    else {
-                      setAnchor([r, 0]);
-                      setFocus([r, sheet.cols - 1]);
-                    }
-                    e.preventDefault();
-                    gridEl.current?.focus();
-                  }}
-                >
-                  {r + 1}
-                </div>
-                {cols.map((c) => {
-                  const a = addr(r, c);
-                  const v = values[a];
-                  const st = sheet.styles[a];
-                  const inSel = r >= sel.top && r <= sel.bottom && c >= sel.left && c <= sel.right;
-                  const isFocus = r === focus[0] && c === focus[1];
-                  const isEditing = editing?.from === "cell" && editing.r === r && editing.c === c;
-                  return (
-                    <div
-                      key={c}
-                      className={`grid-cell ${inSel ? "sel" : ""} ${isFocus ? "focus" : ""} ${isError(v) ? "err" : ""}`}
-                      style={{
-                        width: widthOf(c),
-                        textAlign: alignOf(v, st),
-                        fontWeight: st?.b ? 700 : undefined,
-                        fontStyle: st?.i ? "italic" : undefined,
-                      }}
-                      onMouseDown={(e) => onCellDown(e, r, c)}
-                      onMouseEnter={() => selecting.current && setFocus([r, c])}
-                      onDoubleClick={() => startEdit()}
-                      title={isError(v) ? errorHelp(String(v)) : undefined}
-                    >
-                      {isEditing ? (
-                        <input
-                          ref={cellInput}
-                          className="cell-input"
-                          value={editing.text}
-                          onChange={(e) => setEditing({ ...editing, text: e.target.value })}
-                          onKeyDown={onEditKey}
-                          onBlur={() => editingRef.current?.from === "cell" && commit(null)}
-                        />
-                      ) : (
-                        display(v, st?.nf)
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            ))}
-            <div style={{ height: (sheet.rows - 1 - last) * ROW_H }} />
-            {last >= sheet.rows - 1 && (
+            {order.slice(frozenRows + first, frozenRows + last + 1).map((r) => renderRow(r))}
+            <div style={{ height: Math.max(0, body - 1 - last) * ROW_H }} />
+            {last >= body - 1 && (
               <div className="grid-more">
                 <button className="link small" onClick={() => send([{ op: "grow", sheet: sheet.id, rows: sheet.rows + 100 }])}>
                   <Icon name="plus" /> Add 100 rows
@@ -698,11 +1024,60 @@ export function GridView({ api, id, onError, go }: Props) {
                 </button>
               </div>
             )}
+            <ChartLayer
+              charts={sheet.charts ?? []}
+              geo={{ left: (c) => colStarts[c] ?? HEAD_W, top: rowTop, cellAt }}
+              onUpdate={updateChart}
+              onDelete={(cid) => send([{ op: "delete_chart", sheet: sheet.id, id: cid }])}
+            />
           </div>
         </div>
+        {aiOpen && (
+          <AiPanel
+            api={api}
+            wbId={id}
+            sheet={sheet}
+            selection={sel}
+            focus={focus}
+            onFill={(cells) => setCells(cells)}
+            onClose={() => setAiOpen(false)}
+            onError={onError}
+          />
+        )}
         {panel && <Revisions api={api} id={id} version={wb.version} onRestored={(w) => (setWb(w), setTitle(w.title))} onClose={() => setPanel(false)} onError={onError} />}
       </div>
 
+      {menu && <ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={() => setMenu(null)} />}
+      {filterOpen && filterRect && (
+        <FilterMenu
+          x={filterOpen.x}
+          y={filterOpen.y}
+          letter={filterOpen.letter}
+          rng={filterRect}
+          values={values}
+          current={sheet.filter?.criteria[filterOpen.letter]}
+          onApply={(c) => setCriterion(filterOpen.letter, c)}
+          onSort={(desc) => send([{ op: "sort", sheet: sheet.id, range: sheet.filter!.range, header: true, by: [{ col: filterOpen.letter, desc }] }])}
+          onRemove={() => send([{ op: "clear_filter", sheet: sheet.id }])}
+          onClose={() => setFilterOpen(null)}
+        />
+      )}
+      {dialog === "cf" && (
+        <CfDialog
+          sheet={sheet}
+          selection={rectName(sel)}
+          onAdd={(rule) => send([{ op: "add_cf", sheet: sheet.id, rule }])}
+          onDelete={(rid) => send([{ op: "delete_cf", sheet: sheet.id, id: rid }])}
+          onClose={() => setDialog(null)}
+        />
+      )}
+      {dialog === "chart" && (
+        <ChartDialog
+          range={rectName(sel.bottom > sel.top || sel.right > sel.left ? sel : (usedRect() ?? sel))}
+          onCreate={(chart) => send([{ op: "add_chart", sheet: sheet.id, chart: { ...chart, id: Math.random().toString(36).slice(2, 10) } }])}
+          onClose={() => setDialog(null)}
+        />
+      )}
       <footer className="sheet-bar">
         <div className="sheet-tabs" role="tablist">
           {wb.data.sheets.map((s) => (

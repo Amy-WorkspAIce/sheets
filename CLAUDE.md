@@ -9,7 +9,10 @@ strategy repo). Read `docs/design.md` first.
   shows the values each API answer carries. Keep the engine's display rules and
   `frontend/src/grid.ts` `display()` in step.
 - Edits are operations applied to the latest version (`app/book.py`); there's no base_version
-  and no conflict UI.
+  and no conflict UI. Shape changes (insert/delete rows and columns, sort) and their formula
+  rewriting live in `app/structure.py`; keep the browser's filter and conditional-format rules
+  (`frontend/src/views/GridExtras.tsx`) in step with it.
+- Charts reuse the Docs renderer (`app/charts.py`, keep it in step with Docs).
 - Amy reaches Sheets through MCP at `/mcp` (`app/mcp.py` is a small server of our own, not the
   SDK; `app/tools.py` holds the tools). The hub registers it with the AI Platform because
   `amy-app.json` has `"mcp": "/mcp"`. Keep tool results short and errors written as advice to

@@ -48,8 +48,52 @@ with advice on the next range to read. Write tools report the computed values of
 they wrote and point out errors, so Amy can check its work without reading again. `calculate`
 answers a one-off formula against the workbook without writing it.
 
+## Changing a sheet's shape (app/structure.py)
+
+Inserting or deleting rows or columns moves cells, styles and widths, and rewrites **every
+formula on every sheet** that refers to the changed sheet: a reference at or past the insert
+point moves (relative and `$absolute` alike, as in Excel), a range spanning it grows, a range
+losing some of its rows shrinks, and a reference (or range) losing all of them becomes
+`#REF!`. References are found with one regex over the formula text outside string literals,
+so the rest of the formula stays exactly as typed.
+
+Merged areas, conditional-format ranges, charts (range and anchor) and the filter move with
+their cells, and go when their cells are deleted. Sorting moves whole rows of the range
+(cells and styles); formulas in moved rows shift like a cut and paste, so `=B5*2` sorted to row
+2 reads `=B2*2`. These changes can't be undone cell by cell in the grid (the undo stack is
+cleared); History has the version before.
+
+## Sheet extras
+
+Each sheet also keeps `merges`, `freeze`, `filter`, `cf` (conditional formats) and `charts`.
+Filters hide rows in the grid only: they're a view, so Amy's `read_sheet` still shows every row
+(and says a filter is active). Conditional formats are evaluated in the browser from the
+computed values, and exported to Excel as Excel rules. Workbooks saved before v0.2 get the
+empty extras when they're read (`book.ensure`).
+
+## Charts (app/sheetcharts.py)
+
+A chart is a spec on the sheet (type, range, title, anchor cell, size, series in columns or
+rows, header). The picture is drawn with the same matplotlib renderer as Docs (a validated
+colorblind-safe palette) on request at `/charts/<workbook>/<chart>/<sig>.png`. Images can't
+send the API key, so the address carries an HMAC of the ids under the app's key instead; the
+picture is drawn from the current data, with an ETag of that data so the browser keeps its
+copy until something changes, and a small in-memory cache. Nothing is written to disk.
+
+## AI in the grid (app/assist.py)
+
+Through the AI Platform's OpenAI-compatible API (the client is Tavern's, `app/ai.py`). Ask
+and explain send the sheet (and selection) as a Markdown table with column letters and row
+numbers, formulas shown next to their values. Fill sends each target row's other columns as
+JSON (named by the header row) and asks for a JSON array with one value per row; the grid
+shows the values and writes them only when the user accepts.
+
+There is no `=AI()` formula on purpose: formulas recalculate on every change, and a model
+answers differently (and slowly) each time, so the sheet would never settle. Filling writes
+plain values instead; fill again to refresh them.
+
 ## Later
 
-- Insert and delete rows/columns (with reference rewriting), sorting and filters, freeze panes.
-- Charts from a range (the Docs chart renderer), conditional formatting, merged cells.
-- AI inside the grid through the AI Platform ("fill this column", "explain this formula").
+- Incremental recalculation for very large workbooks.
+- Data validation (dropdown lists), number formats with custom patterns, cell borders.
+- Real-time co-editing cursors once the suite has more than one user per app.

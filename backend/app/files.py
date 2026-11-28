@@ -7,7 +7,8 @@ import re
 
 from openpyxl import Workbook as XlsxBook
 from openpyxl import load_workbook
-from openpyxl.styles import Alignment, Font
+from openpyxl.formatting.rule import CellIsRule, ColorScaleRule, FormulaRule
+from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
 from app import book
@@ -107,7 +108,13 @@ def _import_xlsx(data: bytes) -> dict:
         for letter, dim in ws.column_dimensions.items():
             if dim.width:
                 widths[letter] = int(dim.width * 7 + 5)
-        sheets.append({"name": ws.title, "cells": cells, "styles": styles, "widths": widths})
+        frozen = ws.freeze_panes  # the top-left cell that isn't frozen, like "B2"
+        rows = cols = 0
+        if frozen and (f := parse_ref(str(frozen))):
+            rows, cols = f
+        merges = [str(m) for m in ws.merged_cells.ranges]
+        sheets.append({"name": ws.title, "cells": cells, "styles": styles, "widths": widths,
+                       "merges": merges, "freeze": {"rows": rows, "cols": cols}})  # fmt: skip
     return book.normalize({"sheets": sheets})
 
 
@@ -172,9 +179,61 @@ def export_xlsx(data: dict) -> bytes:
                 cell.number_format = NUMBER_FORMATS[st["nf"]]
         for col, px in sheet["widths"].items():
             ws.column_dimensions[col].width = max(4, (px - 5) / 7)
+        for m in sheet.get("merges", []):
+            if ":" in m:
+                ws.merge_cells(m)
+        fz = sheet.get("freeze") or {}
+        if fz.get("rows") or fz.get("cols"):
+            ws.freeze_panes = f"{get_column_letter(fz.get('cols', 0) + 1)}{fz.get('rows', 0) + 1}"
+        for rule in sheet.get("cf", []):
+            _export_cf(ws, rule)
     out = io.BytesIO()
     wb.save(out)
     return out.getvalue()
 
 
 __all__ = ["date_serial", "export_csv", "export_xlsx", "import_file"]
+
+
+def _excel_value(v) -> str:
+    if isinstance(v, int | float) and not isinstance(v, bool):
+        return f"{v:.15g}"
+    return '"' + str(v).replace('"', '""') + '"'
+
+
+def _export_cf(ws, rule: dict) -> None:
+    """A conditional format as Excel's own rule, so it keeps working there."""
+    rng = rule["range"]
+    st = rule.get("style") or {}
+    fill = (
+        PatternFill(
+            fill_type="solid", start_color=st["bg"][1:].upper(), end_color=st["bg"][1:].upper()
+        )
+        if st.get("bg")
+        else None
+    )
+    font = Font(
+        color=st["color"][1:].upper() if st.get("color") else None, bold=bool(st.get("b")) or None
+    )
+    kind = rule["type"]
+    first = rng.split(":")[0]
+    if kind == "color_scale":
+        ws.conditional_formatting.add(rng, ColorScaleRule(
+            start_type="min", start_color=rule["low"][1:].upper(),
+            end_type="max", end_color=rule["high"][1:].upper()))  # fmt: skip
+        return
+    ops = {"greater": "greaterThan", "less": "lessThan", "equal": "equal", "between": "between"}
+    if kind in ops:
+        formula = [_excel_value(rule["value"])]
+        if kind == "between":
+            formula.append(_excel_value(rule["value2"]))
+        ws.conditional_formatting.add(
+            rng, CellIsRule(operator=ops[kind], formula=formula, fill=fill, font=font)
+        )
+        return
+    formula = {
+        "text_contains": f"NOT(ISERROR(SEARCH({_excel_value(rule.get('value', ''))},{first})))",
+        "blank": f"LEN(TRIM({first}))=0",
+        "not_blank": f"LEN(TRIM({first}))>0",
+    }[kind]
+    ws.conditional_formatting.add(rng, FormulaRule(formula=[formula], fill=fill, font=font))

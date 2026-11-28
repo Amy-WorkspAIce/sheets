@@ -1,6 +1,6 @@
 [project]
 name = "amy-sheets"
-version = "0.1.0"
+version = "0.2.0"
 description = "Sheets: spreadsheets for Amy-WorkspAIce, that Amy can read and edit."
 requires-python = ">=3.11"
 dependencies = [
@@ -10,6 +10,8 @@ dependencies = [
     "httpx>=0.27",
     "python-multipart>=0.0.9",
     "openpyxl>=3.1",
+    "pillow>=10.4",
+    "matplotlib>=3.9",
 ]
 
 [project.optional-dependencies]
@@ -40,6 +42,12 @@ ignore = ["S101"]
 # The tool table and the function table read better with one entry per line.
 "app/tools.py" = ["E501"]
 "app/formulas.py" = ["E501"]
+"app/structure.py" = ["E501"]
+"app/book.py" = ["E501"]
+"app/assist.py" = ["E501"]
+"app/sheetcharts.py" = ["E501"]
+"app/files.py" = ["E501"]
+"app/routes.py" = ["E501"]
 
 [tool.ruff.lint.flake8-bugbear]
 extend-immutable-calls = ["fastapi.Depends", "fastapi.File", "fastapi.Query"]

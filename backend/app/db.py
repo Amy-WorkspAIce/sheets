@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS revisions (
     updated_at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS revisions_by_workbook ON revisions(workbook_id, created_at);
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 
 COALESCE_SECONDS = 10 * 60
@@ -218,3 +219,18 @@ class Database:
                 "SELECT * FROM revisions WHERE workbook_id = ? AND id = ?", (wb_id, rev_id)
             ).fetchone()
         return _row(row)
+
+    # ---- settings ----
+
+    def setting(self, key: str, default: str | None = None) -> str | None:
+        with self.connect() as db:
+            row = db.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+        return row[0] if row else default
+
+    def set_setting(self, key: str, value: str | None) -> None:
+        with self.connect() as db:
+            if value is None:
+                db.execute("DELETE FROM settings WHERE key = ?", (key,))
+            else:
+                db.execute("INSERT INTO settings VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                           (key, value))  # fmt: skip
