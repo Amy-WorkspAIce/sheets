@@ -1,0 +1,162 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { Route } from "../App";
+import { ago, whoDid, type Api, type WorkbookSummary } from "../api";
+import { follow } from "../events";
+import { Icon } from "../icons";
+
+type Props = { api: Api; onError: (e: unknown) => void; go: (r: Route) => void; trash?: boolean };
+
+/** All workbooks (or the trash): search, create, import. Updates live when Amy changes one. */
+export function WorkbooksView({ api, onError, go, trash = false }: Props) {
+  const [docs, setDocs] = useState<WorkbookSummary[] | null>(null);
+  const [query, setQuery] = useState("");
+  const [busy, setBusy] = useState(false);
+  const fileInput = useRef<HTMLInputElement>(null);
+
+  const load = useCallback(() => {
+    api
+      .workbooks(query, trash)
+      .then(setDocs)
+      .catch(onError);
+  }, [api, query, trash, onError]);
+
+  useEffect(() => {
+    const t = setTimeout(load, query ? 200 : 0);
+    return () => clearTimeout(t);
+  }, [load, query]);
+
+  // Amy (or another tab) created, changed or deleted something: refresh the list.
+  useEffect(() => follow(api, null, () => load()), [api, load]);
+
+  async function create() {
+    setBusy(true);
+    try {
+      const wb = await api.create();
+      go({ view: "workbook", id: wb.id });
+    } catch (e) {
+      onError(e);
+      setBusy(false);
+    }
+  }
+
+  async function importFiles(files: FileList | null) {
+    if (!files?.length) return;
+    setBusy(true);
+    try {
+      let last = null;
+      for (const f of Array.from(files)) last = await api.importFile(f);
+      if (files.length === 1 && last) go({ view: "workbook", id: last.id });
+      else load();
+    } catch (e) {
+      onError(e);
+    } finally {
+      setBusy(false);
+      if (fileInput.current) fileInput.current.value = "";
+    }
+  }
+
+  async function act(action: () => Promise<unknown>) {
+    try {
+      await action();
+      load();
+    } catch (e) {
+      onError(e);
+    }
+  }
+
+  return (
+    <div className="page">
+      <div className="section-head">
+        <h1>{trash ? "Trash" : "Workbooks"}</h1>
+        {!trash && (
+          <div className="head-actions">
+            <input ref={fileInput} type="file" hidden multiple accept=".xlsx,.csv,.tsv,.txt" onChange={(e) => void importFiles(e.target.files)} />
+            <button className="secondary" disabled={busy} onClick={() => fileInput.current?.click()} title="Excel or CSV files">
+              <Icon name="upload" /> Import
+            </button>
+            <button className="primary" disabled={busy} onClick={() => void create()}>
+              <Icon name="plus" /> New workbook
+            </button>
+          </div>
+        )}
+      </div>
+      {trash ? (
+        <p className="muted small">Deleted workbooks stay here for 30 days, then they're gone for good.</p>
+      ) : (
+        <label className="search">
+          <Icon name="search" />
+          <input type="search" placeholder="Search titles and cells" value={query} onChange={(e) => setQuery(e.target.value)} />
+        </label>
+      )}
+      {docs === null ? (
+        <p className="muted">Loading…</p>
+      ) : docs.length === 0 ? (
+        <div className="empty">
+          {trash ? (
+            <p className="muted">The trash is empty.</p>
+          ) : query ? (
+            <p className="muted">No workbooks match "{query}".</p>
+          ) : (
+            <>
+              <h2>No workbooks yet</h2>
+              <p className="muted">
+                Start one here, import an Excel or CSV file, or ask Amy in chat: "make a budget spreadsheet for the offsite". Amy can
+                read, fill in and calculate with everything here once Sheets is connected to your AI Platform.
+              </p>
+            </>
+          )}
+        </div>
+      ) : (
+        <ul className="doc-list">
+          {docs.map((d) => (
+            <li key={d.id} className="doc-row">
+              {trash ? (
+                <div className="doc-open">
+                  <span className="doc-title">{d.title}</span>
+                  <span className="muted small">Deleted {ago(d.deleted_at ?? d.updated_at)}</span>
+                </div>
+              ) : (
+                <a
+                  className="doc-open"
+                  href={`/w/${d.id}`}
+                  onClick={(e) => {
+                    if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+                    e.preventDefault();
+                    go({ view: "workbook", id: d.id });
+                  }}
+                >
+                  <span className="doc-title">
+                    <Icon name="sheet" /> {d.title}
+                  </span>
+                  {d.preview && <span className="doc-preview muted small">{d.preview}</span>}
+                  <span className="muted small">
+                    {whoDid(d.updated_by)} · {ago(d.updated_at)}
+                  </span>
+                </a>
+              )}
+              <span className="doc-actions">
+                {trash ? (
+                  <>
+                    <button className="link small" onClick={() => void act(() => api.untrash(d.id))}>
+                      Restore
+                    </button>
+                    <button
+                      className="link small danger"
+                      onClick={() => confirm(`Delete "${d.title}" for good?`) && void act(() => api.purge(d.id))}
+                    >
+                      Delete forever
+                    </button>
+                  </>
+                ) : (
+                  <button className="link small" title="Move to trash" aria-label={`Delete ${d.title}`} onClick={() => void act(() => api.trash(d.id))}>
+                    <Icon name="trash" />
+                  </button>
+                )}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}

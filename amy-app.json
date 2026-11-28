@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "id": "sheets",
+  "name": "Sheets",
+  "description": "Spreadsheets, like Excel or Google Sheets, that Amy can read, fill in and calculate with from chat. Every change is saved in the workbook's history.",
+  "icon": "https://raw.githubusercontent.com/Amy-WorkspAIce/brand/main/logos/amy-workspaice-app-icon-512.png",
+  "image": "ghcr.io/amy-workspaice/sheets",
+  "port": 8510,
+  "health": "/health",
+  "data": "/data",
+  "key_env": "AMY_API_KEY",
+  "mcp": "/mcp",
+  "requires": {
+    "ai": {
+      "url_env": "AMY_AI_URL",
+      "key_env": "AMY_AI_KEY",
+      "optional": true
+    }
+  },
+  "available": true
+}

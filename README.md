@@ -1,0 +1,80 @@
+# Sheets
+
+Spreadsheets for [Amy-WorkspAIce](https://github.com/Amy-WorkspAIce): a grid like Excel or Google
+Sheets that **Amy can work in**. Ask in chat ("make a budget for the offsite", "total my expenses
+by month", "what's the average deal size in the Q3 pipeline?") and Amy finds, reads, fills in and
+calculates with your workbooks. Every change, yours or Amy's, is kept in the workbook's history.
+
+## Features (v0.1)
+
+- **Grid**: type values or formulas, select ranges with mouse or Shift+arrows, copy and paste
+  (to and from Excel or Google Sheets; formulas pasted here shift their references like in any
+  spreadsheet, `$` pins them), undo/redo, bold/italic, alignment, number formats (number,
+  whole, percent, currency, date, text), column widths, several sheets per workbook. Selection
+  sum, average and count at the bottom.
+- **Formulas**, computed on the server so Amy and exports always see what you see: arithmetic,
+  comparisons, `&`, ranges (`A1:B9`), other sheets (`Data!A1`, `'My data'!A1`) and
+  `SUM AVERAGE MEDIAN MIN MAX COUNT COUNTA COUNTBLANK PRODUCT ROUND ROUNDUP ROUNDDOWN INT MOD ABS
+  SQRT POWER IF IFERROR AND OR NOT ISBLANK ISNUMBER ISTEXT ISERROR SUMIF COUNTIF AVERAGEIF VLOOKUP
+  HLOOKUP XLOOKUP INDEX MATCH CONCAT TEXTJOIN LEN LEFT RIGHT MID UPPER LOWER PROPER TRIM TODAY NOW
+  DATE YEAR MONTH DAY`. Errors show as `#DIV/0!`, `#REF!`, `#NAME?`... with a hint on hover.
+- **Live**: when Amy changes a workbook you have open, it updates in place. Edits are small
+  operations on the latest version, so you and Amy can work at once.
+- **History**: every version, who made it; restore any of them.
+- **Import** Excel (.xlsx: values, formulas, bold/italic, alignment, number formats, widths) and
+  CSV/TSV; **export** Excel (formulas kept) or a sheet as CSV.
+- **Amy's tools (MCP)** at `/mcp`: `list_workbooks`, `read_sheet` (a grid of computed values
+  with column letters and row numbers, plus the formulas), `create_workbook`, `write_cells`
+  (a block of rows), `set_cells`, `clear_range`, `format_cells`, `add_sheet`, `rename_sheet`,
+  `delete_sheet`, `rename_workbook`, `calculate` (work out a formula without writing it) and
+  `delete_workbook` (asks first).
+
+## Install
+
+From the **hub**: install the AI Platform first, then Sheets. The hub connects Sheets to the AI
+Platform (it appears under *Settings → Connected apps* there), and **Open** signs you in.
+
+Standalone:
+
+```bash
+docker run -d --name amy-sheets -p 8510:8510 -v amy-sheets-data:/data ghcr.io/amy-workspaice/sheets
+docker logs amy-sheets   # prints the generated API key once
+```
+
+Then connect it in the AI Platform: *Settings → Connected apps → Add*, URL
+`http://<host>:8510/mcp`, and Sheets' API key.
+
+| Variable | Default | |
+|---|---|---|
+| `AMY_API_KEY` | generated into `/data/secrets/api_key` | Key for the web UI, API and MCP. |
+| `AMY_DATA_DIR` | `/data` | SQLite database and secrets. |
+| `AMY_TRASH_DAYS` | `30` | Days deleted workbooks are kept. |
+| `AMY_AI_URL`, `AMY_AI_KEY` | | The AI Platform, for AI inside the grid (coming). |
+
+## API
+
+All under `/api`, with `Authorization: Bearer <key>`:
+
+| Method | Path | |
+|---|---|---|
+| GET/POST | `/api/workbooks` | List (`?q=` searches, `?trash=true`) or create (`{title}`). |
+| GET | `/api/workbooks/{id}` | The workbook (`data`: sheets with typed cells, styles, widths) and every cell's computed `values`. |
+| PATCH | `/api/workbooks/{id}` | `{ops: [...], title?}`: `set`, `style`, `width`, `grow`, `add_sheet`, `rename_sheet`, `delete_sheet`, `move_sheet` (see `app/book.py`). Returns the workbook with values. |
+| DELETE | `/api/workbooks/{id}` | Move to trash (`?forever=true` from the trash). |
+| POST | `/api/workbooks/{id}/restore` | Take it out of the trash. |
+| GET | `/api/workbooks/{id}/revisions[/{rev}]` | History; one version with its values. |
+| POST | `/api/workbooks/{id}/revisions/{rev}/restore` | Restore a version (as a new one). |
+| GET | `/api/workbooks/{id}/export?format=xlsx\|csv[&sheet=]` | Download. |
+| POST | `/api/import` | Multipart `file`: .xlsx, .csv, .tsv, .txt. |
+| GET | `/api/events[?workbook=id]` | Server-sent events: `{type, workbook, version, by, client}`. |
+| POST | `/mcp` | MCP (Streamable HTTP, JSON responses). |
+
+## Develop
+
+```bash
+cd backend && pip install -e ".[dev]" && ruff check . && ruff format --check . && pytest
+AMY_DATA_DIR=./data AMY_API_KEY=dev AMY_STATIC_DIR=../frontend/dist uvicorn app.main:create_app --factory --port 8510
+cd frontend && npm ci && npm run dev   # proxies /api and /mcp to :8510
+```
+
+Design notes: [docs/design.md](docs/design.md). Decision: strategy ADR-0011.
