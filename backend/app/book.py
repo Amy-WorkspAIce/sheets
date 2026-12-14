@@ -20,7 +20,9 @@ import copy
 import re
 import uuid
 
-from app import charts, formulas, structure
+from amy_common import charts
+
+from app import formulas, structure
 from app.formulas import addr, col_index, col_name, parse_input, parse_range, parse_ref
 from app.structure import parse_range_text, range_text
 

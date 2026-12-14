@@ -9,8 +9,9 @@ column writes plain values the user previews and accepts; ask again to refresh t
 import json
 import re
 
+from amy_common.ai import AIClient, AIError
+
 from app import book
-from app.ai import AIClient, AIError
 from app.db import Database
 from app.formulas import Err, addr, col_name
 from app.structure import parse_range_text

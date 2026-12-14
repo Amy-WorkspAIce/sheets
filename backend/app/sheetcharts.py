@@ -1,5 +1,5 @@
 """Charts that live on a sheet: their data comes from a range, and they are drawn (as PNG,
-with app.charts) when the grid asks for them.
+with amy_common.charts) when the grid asks for them.
 
 Images can't send the API key, so a chart's address carries a signature instead:
 ``/charts/<workbook>/<chart>/<sig>.png`` where ``sig`` is an HMAC of the workbook and chart
@@ -13,7 +13,8 @@ import hmac
 import json
 from collections import OrderedDict
 
-from app import charts
+from amy_common import charts
+
 from app.formulas import addr
 from app.structure import parse_range_text
 

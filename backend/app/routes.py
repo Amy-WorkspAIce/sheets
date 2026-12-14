@@ -6,12 +6,12 @@ import json
 import re
 from typing import Literal
 
+from amy_common.ai import AIError
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from app import __version__, assist, book, files, sheetcharts
-from app.ai import AIError
 from app.book import BookError
 from app.security import require_api_key
 from app.service import ALL, Workbooks

@@ -8,10 +8,12 @@ is what the user sees. Every change is a revision by "amy"; only deleting a work
 import time
 import uuid
 
-from app import book, charts, structure
+from amy_common import charts
+from amy_common.mcp import McpTool, ToolFailed
+
+from app import book, structure
 from app.book import BookError
 from app.formulas import Err, Workbook, addr, col_name, parse_ref
-from app.mcp import McpTool, ToolFailed
 from app.service import Workbooks
 
 INSTRUCTIONS = (

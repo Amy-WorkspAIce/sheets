@@ -12,13 +12,16 @@ strategy repo). Read `docs/design.md` first.
   and no conflict UI. Shape changes (insert/delete rows and columns, sort) and their formula
   rewriting live in `app/structure.py`; keep the browser's filter and conditional-format rules
   (`frontend/src/views/GridExtras.tsx`) in step with it.
-- Charts reuse the Docs renderer (`app/charts.py`, keep it in step with Docs).
-- Amy reaches Sheets through MCP at `/mcp` (`app/mcp.py` is a small server of our own, not the
+- Charts are drawn by `amy_common.charts` (the same renderer as Docs and Slides).
+- Amy reaches Sheets through MCP at `/mcp` (`amy_common.mcp`, a small server of our own, not the
   SDK; `app/tools.py` holds the tools). The hub registers it with the AI Platform because
   `amy-app.json` has `"mcp": "/mcp"`. Keep tool results short and errors written as advice to
   the model.
 - Any AI inside the grid goes through the AI Platform's API at `AMY_AI_URL` with `AMY_AI_KEY`
   (optional). Never load models here.
+- Shared code comes from `amy-common` (https://github.com/Amy-WorkspAIce/common), pinned to a
+  release tag in `backend/pyproject.toml`: `ai`, `mcp`, `charts`. Fix bugs there, not with a local
+  copy; while working on both, `pip install -e ../common` into this venv.
 - Brand: follow https://github.com/Amy-WorkspAIce/brand (tokens, fonts and logos are vendored
   in `frontend/src/brand` and `frontend/public/brand`). Name: `Amy-WorkspAIce`.
 - Checks: `ruff check . && ruff format --check . && pytest` in `backend/`; `npm run build` in
