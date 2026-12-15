@@ -43,6 +43,18 @@
       "write": true
     }
   ],
+  "features": [
+    {
+      "id": "charts",
+      "label": "Charts",
+      "description": "The Chart button (charts already in workbooks still show)."
+    },
+    {
+      "id": "ai",
+      "label": "AI help",
+      "description": "Ask, explain and fill with AI (needs the AI Platform)."
+    }
+  ],
   "available": true,
   "identity_env": "AMY_HUB_SECRET",
   "files": "/api/files"

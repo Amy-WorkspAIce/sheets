@@ -19,6 +19,7 @@ import {
 import { Icon, type IconName } from "../icons";
 import { ShareButton } from "../share";
 import { AiPanel, cfLooks, ChartDialog, ChartLayer, CfDialog, ContextMenu, FilterMenu, parseRange, rowPasses, type MenuItem } from "./GridExtras";
+import { useFeature } from "../suite/theme";
 
 type Props = { api: Api; id: string; onError: (e: unknown) => void; go: (r: Route) => void };
 
@@ -84,6 +85,9 @@ function applyLocal(sheets: Sheet[], ops: Op[]): Sheet[] {
  */
 export function GridView({ api, id, onError, go }: Props) {
   const [wb, setWb] = useState<Workbook | null>(null);
+  // Parts the hub's admin can turn off (AMY-87).
+  const chartsOn = useFeature("charts");
+  const aiOn = useFeature("ai");
   // Sharing (AMY-54): a viewer looks but doesn't change; Share shows once people sign in.
   const [accounts, setAccounts] = useState(false);
   const viewOnly = useRef(false);
@@ -596,7 +600,7 @@ export function GridView({ api, id, onError, go }: Props) {
         "sep",
         { label: "Insert chart…", run: () => setDialog("chart") },
         { label: "Conditional formatting…", run: () => setDialog("cf") },
-        { label: formula ? `Explain ${addr(r, c)} with AI` : "Ask AI about this…", run: () => setAiOpen(true) },
+        ...(aiOn ? [{ label: formula ? `Explain ${addr(r, c)} with AI` : "Ask AI about this…", run: () => setAiOpen(true) }] : []),
       ],
     });
   }
@@ -925,7 +929,7 @@ export function GridView({ api, id, onError, go }: Props) {
           {tool(null, sheet.filter ? "Remove the filter" : "Filter the selection or the data", toggleFilter, !!sheet.filter, "Filter", "wide")}
           {tool(null, `Sort A → Z by column ${colName(focus[1])}`, () => sortBy(focus[1], false), false, "A→Z", "wide")}
           {tool(null, "Conditional formatting", () => setDialog("cf"), false, "Rules", "wide")}
-          {tool(null, "Insert a chart from the selection", () => setDialog("chart"), false, "Chart", "wide")}
+          {chartsOn && tool(null, "Insert a chart from the selection", () => setDialog("chart"), false, "Chart", "wide")}
         </span>
         <select
           aria-label="Freeze"
@@ -950,9 +954,11 @@ export function GridView({ api, id, onError, go }: Props) {
             </option>
           )}
         </select>
-        <button className={`secondary ai-toggle ${aiOpen ? "active" : ""}`} onClick={() => setAiOpen((o) => !o)} title="Ask AI, explain a formula, fill a column">
-          AI
-        </button>
+        {aiOn && (
+          <button className={`secondary ai-toggle ${aiOpen ? "active" : ""}`} onClick={() => setAiOpen((o) => !o)} title="Ask AI, explain a formula, fill a column">
+            AI
+          </button>
+        )}
         <select
           aria-label="Number format"
           value={focusStyle.nf ?? "general"}
@@ -1046,7 +1052,7 @@ export function GridView({ api, id, onError, go }: Props) {
             />
           </div>
         </div>
-        {aiOpen && (
+        {aiOpen && aiOn && (
           <AiPanel
             api={api}
             wbId={id}
