@@ -479,23 +479,53 @@ export function ChartLayer({ charts, geo, onUpdate, onDelete }: {
 }) {
   const [drag, setDrag] = useState<{ id: string; dx: number; dy: number; dw: number; dh: number } | null>(null);
 
-  function start(e: React.MouseEvent, ch: Chart, mode: "move" | "size") {
+  // Pointer events, so charts move and resize on phones too (AMY-84): with a finger, hold
+  // for a moment first; moving straight away scrolls the sheet instead.
+  function start(e: React.PointerEvent, ch: Chart, mode: "move" | "size") {
     if (e.button !== 0) return;
-    e.preventDefault();
     e.stopPropagation();
+    const touch = e.pointerType !== "mouse";
+    if (!touch) e.preventDefault();
+    const id = e.pointerId;
     const x0 = e.clientX;
     const y0 = e.clientY;
+    let active = !touch;
     let last = { dx: 0, dy: 0, dw: 0, dh: 0 };
-    const move = (ev: MouseEvent) => {
+    const timer = touch
+      ? window.setTimeout(() => {
+          active = true;
+          navigator.vibrate?.(15);
+          setDrag({ id: ch.id, ...last });
+        }, 350)
+      : 0;
+    const move = (ev: PointerEvent) => {
+      if (ev.pointerId !== id) return;
       const d = ev.clientX - x0;
       const f = ev.clientY - y0;
+      if (!active) {
+        if (Math.hypot(d, f) > 8) stop();
+        return;
+      }
+      ev.preventDefault();
       last = mode === "move" ? { dx: d, dy: f, dw: 0, dh: 0 } : { dx: 0, dy: 0, dw: d, dh: f };
       setDrag({ id: ch.id, ...last });
     };
-    const up = () => {
-      removeEventListener("mousemove", move);
-      removeEventListener("mouseup", up);
+    const noScroll = (ev: TouchEvent) => {
+      if (active) ev.preventDefault();
+    };
+    const stop = () => {
+      clearTimeout(timer);
+      removeEventListener("pointermove", move);
+      removeEventListener("pointerup", up);
+      removeEventListener("pointercancel", stop);
+      removeEventListener("touchmove", noScroll);
       setDrag(null);
+    };
+    const up = (ev: PointerEvent) => {
+      if (ev.pointerId !== id) return;
+      const was = active;
+      stop();
+      if (!was) return;
       const p = parseAddr(ch.anchor) ?? [0, 0];
       if (mode === "move" && (Math.abs(last.dx) > 3 || Math.abs(last.dy) > 3)) {
         const [r, c] = geo.cellAt(geo.left(p[1]) + last.dx + 4, geo.top(p[0]) + last.dy + 4);
@@ -504,8 +534,10 @@ export function ChartLayer({ charts, geo, onUpdate, onDelete }: {
         onUpdate(ch.id, { width: Math.max(200, Math.round(ch.width + last.dw)), height: Math.max(150, Math.round(ch.height + last.dh)) });
       }
     };
-    addEventListener("mousemove", move);
-    addEventListener("mouseup", up);
+    addEventListener("pointermove", move, { passive: false });
+    addEventListener("pointerup", up);
+    addEventListener("pointercancel", stop);
+    addEventListener("touchmove", noScroll, { passive: false });
   }
 
   return (
@@ -518,13 +550,13 @@ export function ChartLayer({ charts, geo, onUpdate, onDelete }: {
             key={ch.id}
             className="sheet-chart"
             style={{ left: geo.left(p[1]) + d.dx, top: geo.top(p[0]) + d.dy, width: ch.width + d.dw, height: ch.height + d.dh }}
-            onMouseDown={(e) => start(e, ch, "move")}
+            onPointerDown={(e) => start(e, ch, "move")}
           >
             {ch.src && <img src={ch.src} alt={ch.title || `${ch.type} chart of ${ch.range}`} draggable={false} />}
-            <button className="chart-x" aria-label="Delete chart" title="Delete chart" onMouseDown={(e) => e.stopPropagation()} onClick={() => onDelete(ch.id)}>
+            <button className="chart-x" aria-label="Delete chart" title="Delete chart" onPointerDown={(e) => e.stopPropagation()} onClick={() => onDelete(ch.id)}>
               <Icon name="close" size={12} />
             </button>
-            <span className="chart-size" onMouseDown={(e) => start(e, ch, "size")} aria-hidden />
+            <span className="chart-size" onPointerDown={(e) => start(e, ch, "size")} aria-hidden />
           </figure>
         );
       })}
