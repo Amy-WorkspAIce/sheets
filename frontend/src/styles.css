@@ -356,3 +356,17 @@ summary.button { display: inline-flex; align-items: center; gap: var(--space-1);
 .brand-custom { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
 .brand-logo.custom { display: block; max-height: 28px; max-width: 180px; object-fit: contain; }
 .brand-name { font: var(--type-h2); color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.share-dialog { width: min(460px, calc(100vw - 32px)); }
+.share-head { display: flex; align-items: center; justify-content: space-between; }
+.share-list { list-style: none; margin: var(--space-3) 0; padding: 0; display: grid; gap: var(--space-2); }
+.share-list li { display: flex; align-items: center; gap: var(--space-2); }
+.share-list select, .share-add select, .share-everyone select { width: auto; }
+.share-name { flex: 1; overflow: hidden; text-overflow: ellipsis; }
+.avatar { width: 24px; height: 24px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; background: var(--night-200, var(--line)); color: var(--cyan); font-family: var(--font-mono); font-size: 12px; flex: none; }
+.share-add { display: flex; gap: var(--space-2); margin-top: var(--space-2); }
+.share-add input { flex: 1; min-width: 0; }
+.share-everyone { display: flex; align-items: center; gap: var(--space-2); margin-top: var(--space-3); font-size: 13px; }
+.share-everyone select { margin-left: auto; }
+.shared-page section { margin-bottom: var(--space-6); }
+.share-give { border-top: 1px solid var(--line); padding-top: var(--space-2); }
+.chip-view { font-size: 12px; padding: 2px var(--space-2); border: 1px solid var(--line-strong); color: var(--ink-muted); }

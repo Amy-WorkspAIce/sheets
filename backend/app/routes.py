@@ -7,6 +7,8 @@ import re
 from typing import Literal
 
 from amy_common.ai import AIError
+from amy_common.identity import AccessError
+from amy_common.sharing import actor_of
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
@@ -17,14 +19,47 @@ from app.security import require_api_key
 from app.service import ALL, Workbooks
 
 public = APIRouter()
-router = APIRouter(prefix="/api", dependencies=[Depends(require_api_key)])
-mcp = APIRouter(dependencies=[Depends(require_api_key)])
+
+
+def _sharing_guard(request: Request) -> None:
+    """Workbooks in the path: viewer to read, editor to change (amy_common.sharing)."""
+    request.app.state.sharing.guard()(request)
+
+
+def _no_people(request: Request) -> None:
+    """Amy's tools act as the service, so people signed in don't get them."""
+    if actor_of(request) is not None:
+        raise HTTPException(403, "The MCP endpoint is for Amy and service accounts.")
+
+
+router = APIRouter(prefix="/api", dependencies=[Depends(require_api_key), Depends(_sharing_guard)])
+mcp = APIRouter(dependencies=[Depends(require_api_key), Depends(_no_people)])
 
 MAX_UPLOAD = 30_000_000
 
 
 def _books(request: Request) -> Workbooks:
     return request.app.state.books
+
+
+def _by(request: Request) -> str:
+    """Who a change is credited to: the person signed in, or "you" for the app's key."""
+    a = actor_of(request)
+    return a.username if a else "you"
+
+
+def _visible(request: Request, rows: list[dict]) -> list[dict]:
+    seen = request.app.state.sharing.visible(actor_of(request))
+    if seen is None:
+        return rows
+    return [{**r, "role": seen[r["id"]]} for r in rows if r["id"] in seen]
+
+
+def _need(request: Request, wb_id: str, need: str) -> str:
+    try:
+        return request.app.state.sharing.require(wb_id, actor_of(request), need)
+    except AccessError as exc:
+        raise HTTPException(exc.status, str(exc)) from exc
 
 
 @public.get("/health")
@@ -35,7 +70,9 @@ async def health() -> dict:
 @router.get("/system")
 async def system(request: Request) -> dict:
     s = request.app.state.settings
-    return {"version": __version__, "ai": bool(s.ai_url and s.ai_key), "trash_days": s.trash_days}
+    me = actor_of(request)
+    return {"version": __version__, "ai": bool(s.ai_url and s.ai_key), "trash_days": s.trash_days,
+            "accounts": bool(s.hub_secret), "me": me.username if me else None}  # fmt: skip
 
 
 # ---- workbooks ----
@@ -61,13 +98,15 @@ async def list_workbooks(
 ) -> list[dict]:
     db = _books(request).db
     if q.strip() and not trash:
-        return db.search(q, limit=200)
-    return db.list_workbooks(trash=trash)
+        return _visible(request, db.search(q, limit=200))
+    return _visible(request, db.list_workbooks(trash=trash))
 
 
 @router.post("/workbooks", status_code=201)
 async def create_workbook(request: Request, body: NewWorkbook) -> dict:
-    return _books(request).view(_books(request).create(body.title))
+    wb = _books(request).create(body.title, author=_by(request))
+    request.app.state.sharing.claim(wb["id"], actor_of(request))
+    return _books(request).view(wb)
 
 
 def _get(request: Request, wb_id: str) -> dict:
@@ -79,13 +118,15 @@ def _get(request: Request, wb_id: str) -> dict:
 
 @router.get("/workbooks/{wb_id}")
 async def get_workbook(request: Request, wb_id: str) -> dict:
-    return _books(request).view(_get(request, wb_id))
+    view = _books(request).view(_get(request, wb_id))
+    return {**view, "role": _need(request, wb_id, "viewer")}
 
 
 @router.patch("/workbooks/{wb_id}")
 async def edit_workbook(request: Request, wb_id: str, body: Edit) -> dict:
     try:
-        wb = _books(request).edit(wb_id, body.ops, title=body.title, client=body.client)
+        wb = _books(request).edit(wb_id, body.ops, title=body.title, client=body.client,
+                                  author=_by(request))  # fmt: skip
     except KeyError:
         raise HTTPException(404, "No such workbook") from None
     except BookError as exc:
@@ -96,9 +137,13 @@ async def edit_workbook(request: Request, wb_id: str, body: Edit) -> dict:
 @router.delete("/workbooks/{wb_id}", status_code=204)
 async def delete_workbook(request: Request, wb_id: str, forever: bool = False) -> Response:
     books = _books(request)
+    if forever:
+        _need(request, wb_id, "owner")  # only the owner empties it from the trash
     done = books.db.purge(wb_id) if forever else books.trash(wb_id)
     if not done:
         raise HTTPException(404, "No such workbook" + (" in the trash" if forever else ""))
+    if forever:
+        request.app.state.sharing.forget(wb_id)
     return Response(status_code=204)
 
 
@@ -176,7 +221,10 @@ async def import_workbook(request: Request, file: UploadFile = File(...)) -> dic
         title, content = files.import_file(file.filename or "Imported", data)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
-    wb = _books(request).create(title, content, author="import", note=f"Imported {file.filename}")
+    wb = _books(request).create(
+        title, content, author=_by(request), note=f"Imported {file.filename}"
+    )
+    request.app.state.sharing.claim(wb["id"], actor_of(request))
     return _books(request).view(wb)
 
 
@@ -251,6 +299,7 @@ class AiRequest(BaseModel):
 
 
 def _ai_target(request: Request, body: AiRequest) -> tuple[dict, dict]:
+    _need(request, body.workbook, "viewer")
     wb = _get(request, body.workbook)
     book.ensure(wb["data"])
     try:
@@ -306,6 +355,10 @@ async def events(request: Request, workbook: str | None = None) -> StreamingResp
     "by", "client"} for one workbook, or for all of them."""
     hub = _books(request).events
     channel = workbook or ALL
+    if workbook:
+        _need(request, workbook, "viewer")
+    sharing = request.app.state.sharing
+    actor = actor_of(request)
 
     async def stream():
         q = hub.subscribe(channel)
@@ -317,6 +370,8 @@ async def events(request: Request, workbook: str | None = None) -> StreamingResp
                 except TimeoutError:
                     yield ": ping\n\n"
                     continue
+                if channel == ALL and actor and not sharing.role(event.get("workbook", ""), actor):
+                    continue  # someone else's workbook
                 yield f"data: {json.dumps(event)}\n\n"
         finally:
             hub.unsubscribe(channel, q)

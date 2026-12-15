@@ -76,6 +76,10 @@ class Database:
         finally:
             conn.close()
 
+    def all_ids(self) -> list[str]:
+        with self.connect() as db:
+            return [r[0] for r in db.execute("SELECT id FROM workbooks").fetchall()]
+
     def list_workbooks(self, trash: bool = False, limit: int = 500) -> list[dict]:
         where = "deleted_at IS NOT NULL" if trash else "deleted_at IS NULL"
         with self.connect() as db:

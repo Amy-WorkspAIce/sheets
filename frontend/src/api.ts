@@ -125,7 +125,7 @@ export class Api {
   }
 }
 
-export type SystemInfo = { version: string; ai: boolean; trash_days: number };
+export type SystemInfo = { version: string; ai: boolean; trash_days: number; accounts?: boolean; me?: string | null };
 
 export type WorkbookSummary = {
   id: string;
@@ -136,6 +136,7 @@ export type WorkbookSummary = {
   updated_at: number;
   updated_by: string;
   deleted_at: number | null;
+  role?: "owner" | "editor" | "viewer"; // yours, when you're signed in (AMY-54)
 };
 
 export type Style = { b?: boolean; i?: boolean; align?: "left" | "center" | "right"; nf?: NumberFormat };

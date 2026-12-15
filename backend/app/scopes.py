@@ -18,6 +18,8 @@ SCOPES = ScopeMap(
         ("* /api/backup*", NEVER),
         ("* /api/export*", NEVER),
         ("* /api/settings*", NEVER),
+        ("* /api/people", NEVER),  # sharing is for people; service accounts see everything
+        ("* /api/shares*", NEVER),
         ("GET /mcp", PUBLIC),
         ("POST /mcp", TOOLS),
         ("GET /api/system", "files:read"),

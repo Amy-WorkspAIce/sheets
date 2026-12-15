@@ -34,6 +34,16 @@ def test_sign_in_and_files(hub):
     access = sign_token(SECRET, {"kind": "access", "name": "kim", "role": "member", "aud": "sheets",
                                  "iat": int(now), "exp": int(now) + 300})  # fmt: skip
     kim = {"Authorization": f"Bearer {access}"}
+    # Sam's workbook is Sam's (AMY-54) until it's shared.
+    assert hub.get("/api/files", headers=kim).json()["items"] == []
+    assert hub.get(f"/api/workbooks/{item_id}", headers=kim).status_code == 404
+    assert hub.delete(f"/api/files/{item_id}", headers=kim).status_code == 404
+    r = hub.put(f"/api/shares/{item_id}", headers=sam, json={"username": "kim", "role": "viewer"})
+    assert r.status_code == 200
+    assert hub.get(f"/api/workbooks/{item_id}", headers=kim).json()["role"] == "viewer"
+    assert hub.patch(f"/api/files/{item_id}", headers=kim, json={"name": "x"}).status_code == 403
+    assert hub.patch(f"/api/workbooks/{item_id}", headers=kim, json={"ops": []}).status_code == 403
+    hub.put(f"/api/shares/{item_id}", headers=sam, json={"username": "kim", "role": "editor"})
     got = hub.get("/api/files?recent=1", headers=kim).json()
     assert [i["name"] for i in got["items"]] == ["Budget"] and got["folders"] == []
     assert got["items"][0]["open"] == f"/w/{item_id}"
@@ -46,6 +56,10 @@ def test_sign_in_and_files(hub):
     assert hub.patch(f"/api/files/{item_id}", headers=kim, json={"folder": "x"}).status_code == 400
     assert hub.delete(f"/api/files/{item_id}", headers=kim).status_code == 204
     assert hub.get("/api/files", headers=AUTH).json()["items"] == []
+    # Only the owner empties it from the trash; people don't get Amy's tools.
+    assert hub.delete(f"/api/workbooks/{item_id}?forever=1", headers=kim).status_code == 403
+    assert hub.delete(f"/api/workbooks/{item_id}?forever=1", headers=sam).status_code == 204
+    assert hub.post("/mcp", headers=sam, json={}).status_code == 403
     assert hub.get("/api/files", headers={"Authorization": "Bearer nonsense"}).status_code == 401
 
 

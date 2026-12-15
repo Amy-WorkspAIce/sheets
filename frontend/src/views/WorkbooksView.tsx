@@ -131,6 +131,7 @@ export function WorkbooksView({ api, onError, go, trash = false }: Props) {
                   {d.preview && <span className="doc-preview muted small">{d.preview}</span>}
                   <span className="muted small">
                     {whoDid(d.updated_by)} · {ago(d.updated_at)}
+                    {d.role && d.role !== "owner" && <> · shared with you{d.role === "viewer" ? " (view only)" : ""}</>}
                   </span>
                 </a>
               )}

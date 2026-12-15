@@ -17,6 +17,7 @@ import {
   type Rect,
 } from "../grid";
 import { Icon, type IconName } from "../icons";
+import { ShareButton } from "../share";
 import { AiPanel, cfLooks, ChartDialog, ChartLayer, CfDialog, ContextMenu, FilterMenu, parseRange, rowPasses, type MenuItem } from "./GridExtras";
 
 type Props = { api: Api; id: string; onError: (e: unknown) => void; go: (r: Route) => void };
@@ -83,6 +84,13 @@ function applyLocal(sheets: Sheet[], ops: Op[]): Sheet[] {
  */
 export function GridView({ api, id, onError, go }: Props) {
   const [wb, setWb] = useState<Workbook | null>(null);
+  // Sharing (AMY-54): a viewer looks but doesn't change; Share shows once people sign in.
+  const [accounts, setAccounts] = useState(false);
+  const viewOnly = useRef(false);
+  viewOnly.current = wb?.role === "viewer";
+  useEffect(() => {
+    api.system().then((s) => setAccounts(!!s.accounts), () => {});
+  }, [api]);
   const [sheetId, setSheetId] = useState("");
   const [anchor, setAnchor] = useState<Pos>([0, 0]);
   const [focus, setFocus] = useState<Pos>([0, 0]);
@@ -157,6 +165,10 @@ export function GridView({ api, id, onError, go }: Props) {
   const send = useCallback(
     (ops: Op[], extra: { title?: string } = {}, record: Op[] | null = null) => {
       if (!ops.length && !extra.title) return;
+      if (viewOnly.current) {
+        setNotice("You can only view this workbook. Ask its owner (Share shows who) if you need to change it.");
+        return;
+      }
       if (ops.some((o) => STRUCTURAL.has(o.op))) {
         // Rows and cells moved: old undo steps would land in the wrong places. History keeps it.
         history.current = { undo: [], redo: [] };
@@ -884,6 +896,8 @@ export function GridView({ api, id, onError, go }: Props) {
           {status === "saving" ? "Saving…" : status === "error" ? "Not saved" : `Saved · ${whoDid(wb.updated_by)} ${ago(wb.updated_at)}`}
         </span>
         <span className="head-actions">
+          {wb.role === "viewer" && <span className="chip-view">View only</span>}
+          {accounts && <ShareButton api={api} id={id} noun="workbook" appName="Sheets" onError={onError} onRole={(role) => setWb((w) => (w ? { ...w, role: role as Workbook["role"] } : w))} />}
           <ExportMenu api={api} id={id} sheet={sheet.name} onError={onError} />
           <button className={`secondary ${panel ? "active" : ""}`} onClick={() => setPanel((p) => !p)} title="Version history">
             <Icon name="history" /> History

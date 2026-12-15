@@ -12,6 +12,7 @@ from amy_common.files import files_router
 from amy_common.hub_accounts import HubAccounts
 from amy_common.mcp import McpServer
 from amy_common.people import People
+from amy_common.sharing import Sharing
 from fastapi import FastAPI
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse
@@ -53,6 +54,9 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
                               "Sheets", "shs_")  # fmt: skip
     app.state.http = http or httpx.AsyncClient(timeout=30)
     app.state.books = Workbooks(Database(settings.data_dir / "sheets.db"), Events())
+    # Owners and sharing (AMY-54): workbooks from before accounts stay open to everyone.
+    app.state.sharing = Sharing(app.state.people, "workbook", "workbook", param="wb_id")
+    app.state.sharing.adopt(app.state.books.db.all_ids())
     app.state.books.key = app.state.api_key
     app.state.ai = AIClient(settings.ai_url, settings.ai_key, app.state.http, app="Sheets")
     app.state.mcp = McpServer(
@@ -65,7 +69,10 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
     app.include_router(routes.public)
     app.include_router(app.state.people.router())
     app.include_router(routes.router)
-    app.include_router(files_router(SheetsFiles(app.state.books), require_api_key))
+    app.include_router(app.state.sharing.router(require_api_key))
+    app.include_router(
+        files_router(SheetsFiles(app.state.books, app.state.sharing), require_api_key)
+    )
     app.include_router(app.state.hub_accounts.router(require_api_key))
     app.include_router(routes.mcp)
     _mount_frontend(app, settings)

@@ -11,6 +11,7 @@ import os
 import secrets
 from pathlib import Path
 
+from amy_common.identity import use
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
@@ -47,7 +48,7 @@ def _write_private(path: Path, content: str) -> None:
         f.write(content)
 
 
-def require_api_key(
+async def require_api_key(
     request: Request,
     credentials: HTTPAuthorizationCredentials | None = Depends(_bearer),
 ) -> None:
@@ -58,9 +59,10 @@ def require_api_key(
         return
     people = getattr(request.app.state, "people", None)
     person = people.actor(token) if people is not None else None
-    if person is not None:  # signed in through the hub: everyone sees everything here
+    if person is not None:  # signed in through the hub: what they own or was shared with them
         request.state.scopes = None
         request.state.actor = person
+        use(person)  # for code without the request (the files API)
         return
     accounts = getattr(request.app.state, "hub_accounts", None)
     if accounts is None or not token:
