@@ -46,6 +46,14 @@ calculates with your workbooks. Every change, yours or Amy's, is kept in the wor
   `clear_conditional_formats`, `add_chart`, `list_charts`, `delete_chart` and `delete_workbook`
   (asks first).
 
+## Signing in and Home (v0.5)
+
+- **Sign in with your account:** Open in the Admin Dashboard (or Home) now signs you in as
+  yourself (`#amy-id=`), and the app's key no longer goes to the browser. Everyone signed in
+  sees every workbooks until sharing arrives.
+- **Files for Home:** `GET/PATCH/DELETE /api/files` lists workbooks for the Home app, which calls it
+  with a 5-minute access token from the hub.
+
 ## Service accounts (v0.4)
 
 The hub's **service accounts** (bots, agents, scripts) can be given this app with chosen

@@ -12,6 +12,9 @@ SCOPES = ScopeMap(
     ],
     [
         *HubAccounts.RULES,
+        ("POST /api/auth/*", PUBLIC),
+        ("GET /api/files", "files:read"),
+        ("* /api/files/*", "files:write"),
         ("* /api/backup*", NEVER),
         ("* /api/export*", NEVER),
         ("* /api/settings*", NEVER),

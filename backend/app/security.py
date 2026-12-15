@@ -56,6 +56,12 @@ def require_api_key(
     if token and hmac.compare_digest(token.encode(), expected.encode()):
         request.state.scopes = None  # the main key: no limit
         return
+    people = getattr(request.app.state, "people", None)
+    person = people.actor(token) if people is not None else None
+    if person is not None:  # signed in through the hub: everyone sees everything here
+        request.state.scopes = None
+        request.state.actor = person
+        return
     accounts = getattr(request.app.state, "hub_accounts", None)
     if accounts is None or not token:
         raise HTTPException(

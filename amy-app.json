@@ -43,5 +43,7 @@
       "write": true
     }
   ],
-  "available": true
+  "available": true,
+  "identity_env": "AMY_HUB_SECRET",
+  "files": "/api/files"
 }

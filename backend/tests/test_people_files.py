@@ -1,0 +1,58 @@
+"""Signing in through the hub, and the files API for Home (ADR-0017)."""
+
+import time
+
+import pytest
+from amy_common.identity import sign_token
+from fastapi.testclient import TestClient
+
+from app.config import Settings
+from app.main import create_app
+from tests.conftest import AUTH
+
+SECRET = "hub-secret"  # noqa: S105 - a test secret
+
+
+@pytest.fixture
+def hub(tmp_path):
+    settings = Settings(data_dir=tmp_path, api_key="test-key", hub_secret=SECRET,
+                        static_dir=tmp_path / "no-static")  # fmt: skip
+    with TestClient(create_app(settings)) as c:
+        yield c
+
+
+def test_sign_in_and_files(hub):
+    now = time.time()
+    t = sign_token(SECRET, {"name": "sam", "role": "member", "aud": "sheets", "jti": "1",
+                            "exp": now + 60})  # fmt: skip
+    r = hub.post("/api/auth/hub", json={"token": t})
+    assert r.status_code == 200
+    sam = {"Authorization": f"Bearer {r.json()['session']}"}
+    made = hub.post("/api/workbooks", headers=sam, json={"title": "Budget"})
+    assert made.status_code in (200, 201), made.text
+    item_id = made.json()["id"]
+    access = sign_token(SECRET, {"kind": "access", "name": "kim", "role": "member", "aud": "sheets",
+                                 "iat": int(now), "exp": int(now) + 300})  # fmt: skip
+    kim = {"Authorization": f"Bearer {access}"}
+    got = hub.get("/api/files?recent=1", headers=kim).json()
+    assert [i["name"] for i in got["items"]] == ["Budget"] and got["folders"] == []
+    assert got["items"][0]["open"] == f"/w/{item_id}"
+    assert [i["name"] for i in hub.get("/api/files?q=budg", headers=kim).json()["items"]] == [
+        "Budget"
+    ]
+    assert hub.get("/api/files?q=nothing", headers=kim).json()["items"] == []
+    r = hub.patch(f"/api/files/{item_id}", headers=kim, json={"name": "Budget 2027"})
+    assert r.status_code == 200 and r.json()["name"] == "Budget 2027"
+    assert hub.patch(f"/api/files/{item_id}", headers=kim, json={"folder": "x"}).status_code == 400
+    assert hub.delete(f"/api/files/{item_id}", headers=kim).status_code == 204
+    assert hub.get("/api/files", headers=AUTH).json()["items"] == []
+    assert hub.get("/api/files", headers={"Authorization": "Bearer nonsense"}).status_code == 401
+
+
+def test_without_a_hub_secret_only_the_key(client):
+    t = sign_token(SECRET, {"name": "sam", "aud": "sheets", "jti": "1", "exp": time.time() + 60})
+    assert hub_sign_in_fails(client, t)
+
+
+def hub_sign_in_fails(client, t) -> bool:
+    return client.post("/api/auth/hub", json={"token": t}).status_code >= 400
