@@ -46,6 +46,14 @@ calculates with your workbooks. Every change, yours or Amy's, is kept in the wor
   `clear_conditional_formats`, `add_chart`, `list_charts`, `delete_chart` and `delete_workbook`
   (asks first).
 
+## Service accounts (v0.4)
+
+The hub's **service accounts** (bots, agents, scripts) can be given this app with chosen
+**scopes** (files:read, files:write, ai:use; listed in `amy-app.json` and `GET /api/scopes`). The hub sends the
+account's name, a hash of its key and its scopes; the key then works here with only those
+(a refusal names the missing scope). Backups, exports, settings and service accounts stay with
+the main key. `GET /api/service-accounts/me` says what a key may do.
+
 ## Install
 
 From the **hub**: install the AI Platform first, then Sheets. The hub connects Sheets to the AI

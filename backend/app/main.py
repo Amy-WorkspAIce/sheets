@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager
 import httpx
 from amy_common.ai import AIClient
 from amy_common.backup import apply_pending_restore, backup_router
+from amy_common.hub_accounts import HubAccounts
 from amy_common.mcp import McpServer
 from fastapi import FastAPI
 from fastapi.middleware.gzip import GZipMiddleware
@@ -17,7 +18,8 @@ from fastapi.staticfiles import StaticFiles
 from app import __version__, export, routes, tools
 from app.config import Settings, get_settings
 from app.db import Database
-from app.security import load_or_create_api_key
+from app.scopes import SCOPES
+from app.security import load_or_create_api_key, require_api_key
 from app.service import Events, Workbooks
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -41,12 +43,15 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
     app = FastAPI(title="Sheets", version=__version__, lifespan=lifespan)
     app.state.settings = settings
     app.state.api_key = load_or_create_api_key(settings)
+    app.state.hub_accounts = HubAccounts(
+        settings.data_dir / "service-accounts.db", "Sheets", SCOPES
+    )
     app.state.http = http or httpx.AsyncClient(timeout=30)
     app.state.books = Workbooks(Database(settings.data_dir / "sheets.db"), Events())
     app.state.books.key = app.state.api_key
     app.state.ai = AIClient(settings.ai_url, settings.ai_key, app.state.http, app="Sheets")
     app.state.mcp = McpServer(
-        "Sheets", __version__, tools.INSTRUCTIONS, tools.tools(app.state.books)
+        "Sheets", __version__, tools.INSTRUCTIONS, tools.tools(app.state.books), scopes=SCOPES
     )
 
     app.add_middleware(GZipMiddleware, minimum_size=2048)
@@ -54,6 +59,7 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
     app.include_router(backup_router(settings.data_dir, "sheets", __version__, exporter=exporter))
     app.include_router(routes.public)
     app.include_router(routes.router)
+    app.include_router(app.state.hub_accounts.router(require_api_key))
     app.include_router(routes.mcp)
     _mount_frontend(app, settings)
     return app

@@ -52,11 +52,15 @@ def require_api_key(
     credentials: HTTPAuthorizationCredentials | None = Depends(_bearer),
 ) -> None:
     expected: str = request.app.state.api_key
-    if credentials is None or not hmac.compare_digest(
-        credentials.credentials.encode(), expected.encode()
-    ):
+    token = credentials.credentials if credentials else ""
+    if token and hmac.compare_digest(token.encode(), expected.encode()):
+        request.state.scopes = None  # the main key: no limit
+        return
+    accounts = getattr(request.app.state, "hub_accounts", None)
+    if accounts is None or not token:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Missing or invalid API key",
             headers={"WWW-Authenticate": "Bearer"},
         )
+    accounts.authorize(request, token)  # a hub service account: only what its scopes allow
