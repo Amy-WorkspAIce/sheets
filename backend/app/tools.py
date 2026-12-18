@@ -9,6 +9,7 @@ import time
 import uuid
 
 from amy_common import charts
+from amy_common.identity import AccessError, current
 from amy_common.mcp import McpTool, ToolFailed
 
 from app import book, structure
@@ -58,16 +59,37 @@ def _cell_text(s: str) -> str:
     return s.replace("|", "\\|").replace("\n", " ")
 
 
-def tools(books: Workbooks) -> list[McpTool]:
-    def get(args: dict) -> dict:
+def tools(books: Workbooks, sharing=None) -> list[McpTool]:
+    def me():
+        """The person Amy is working for, or None for the app's key (sees everything)."""
+        a = current()
+        return None if a.service or a.bot else a
+
+    def seen(rows: list[dict]) -> list[dict]:
+        ids = sharing.visible(me()) if sharing is not None else None
+        return rows if ids is None else [r for r in rows if r["id"] in ids]
+
+    def allowed(item_id: str, need: str) -> None:
+        if sharing is None:
+            return
+        try:
+            sharing.require(item_id, me(), need)
+        except AccessError as exc:
+            raise ToolFailed(str(exc)) from exc
+
+    def get(args: dict, need: str = "editor") -> dict:
         ref = str(args.get("workbook") or "")
         wb = books.find(ref)
+        if wb is not None and sharing is not None and sharing.role(wb["id"], me()) is None:
+            wb = None
         if wb is None:
-            recent = ", ".join(f'"{w["title"]}"' for w in books.db.list_workbooks(limit=8))
+            mine = seen(books.db.list_workbooks(limit=50))[:8]
+            recent = ", ".join(f'"{w["title"]}"' for w in mine)
             raise ToolFailed(
                 f'No workbook "{ref}". Use list_workbooks to find it'
                 + (f" (recent: {recent})." if recent else "; there are no workbooks yet.")
             )
+        allowed(wb["id"], need)
         return wb
 
     def sheet_of(wb: dict, args: dict) -> dict:
@@ -105,7 +127,8 @@ def tools(books: Workbooks) -> list[McpTool]:
 
     async def list_workbooks(args: dict) -> str:
         query = str(args.get("query") or "").strip()
-        found = books.db.search(query, limit=25) if query else books.db.list_workbooks(limit=25)
+        found = books.db.search(query, limit=200) if query else books.db.list_workbooks(limit=500)
+        found = seen(found)[:25]
         if not found:
             return "No workbooks match." if query else "There are no workbooks yet."
         return "\n".join(
@@ -115,7 +138,7 @@ def tools(books: Workbooks) -> list[McpTool]:
         )
 
     async def read_sheet(args: dict) -> str:
-        wb = get(args)
+        wb = get(args, "viewer")
         sheet = sheet_of(wb, args)
         try:
             rng = book.range_of(sheet, str(args.get("range") or "").strip() or None)
@@ -206,6 +229,8 @@ def tools(books: Workbooks) -> list[McpTool]:
         except BookError as exc:
             raise ToolFailed(str(exc)) from exc
         wb = books.create(title, data, "amy", "Created")
+        if sharing is not None:
+            sharing.claim(wb["id"], me())
         return f'Created "{wb["title"]}" (id {wb["id"]}) with sheets: ' + ", ".join(
             f'"{n}"' for n in names
         )
@@ -355,7 +380,7 @@ def tools(books: Workbooks) -> list[McpTool]:
         return f'Renamed "{wb["title"]}" to "{title}".'
 
     async def calculate(args: dict) -> str:
-        wb = get(args)
+        wb = get(args, "viewer")
         sheet = sheet_of(wb, args)
         formula = str(args.get("formula") or "").strip().lstrip("=")
         if not formula:
@@ -512,7 +537,7 @@ def tools(books: Workbooks) -> list[McpTool]:
                 f"from {spec['range']}: {len(labels)} label(s), series {what}. It redraws when the data changes.")  # fmt: skip
 
     async def list_charts(args: dict) -> str:
-        wb = get(args)
+        wb = get(args, "viewer")
         book.ensure(wb["data"])
         out = []
         for s in wb["data"]["sheets"]:

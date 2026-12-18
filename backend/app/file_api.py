@@ -62,6 +62,10 @@ class SheetsFiles:
             raise FileError("Sheets has no folders yet.")
         return self._item(self._get(item_id))
 
+    def text(self, item_id: str) -> dict:
+        r = self._get(item_id, "viewer")
+        return self._item(r) | {"text": r.get("text") or ""}
+
     def delete(self, item_id: str) -> None:
         self._get(item_id)
         self.s.trash(item_id)

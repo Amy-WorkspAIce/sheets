@@ -17,7 +17,7 @@ CREATE TABLE IF NOT EXISTS workbooks (
     id TEXT PRIMARY KEY,
     title TEXT NOT NULL,
     data TEXT NOT NULL,
-    text TEXT NOT NULL DEFAULT '',  -- the cells' text, for search
+    text TEXT NOT NULL DEFAULT '',
     version INTEGER NOT NULL DEFAULT 1,
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL,

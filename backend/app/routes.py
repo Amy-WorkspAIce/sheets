@@ -26,14 +26,8 @@ def _sharing_guard(request: Request) -> None:
     request.app.state.sharing.guard()(request)
 
 
-def _no_people(request: Request) -> None:
-    """Amy's tools act as the service, so people signed in don't get them."""
-    if actor_of(request) is not None:
-        raise HTTPException(403, "The MCP endpoint is for Amy and service accounts.")
-
-
 router = APIRouter(prefix="/api", dependencies=[Depends(require_api_key), Depends(_sharing_guard)])
-mcp = APIRouter(dependencies=[Depends(require_api_key), Depends(_no_people)])
+mcp = APIRouter(dependencies=[Depends(require_api_key)])
 
 MAX_UPLOAD = 30_000_000
 

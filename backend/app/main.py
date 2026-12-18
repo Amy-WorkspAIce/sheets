@@ -58,7 +58,11 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
     app.state.books.key = app.state.api_key
     app.state.ai = AIClient(settings.ai_url, settings.ai_key, app.state.http, app="Sheets")
     app.state.mcp = McpServer(
-        "Sheets", __version__, tools.INSTRUCTIONS, tools.tools(app.state.books), scopes=SCOPES
+        "Sheets",
+        __version__,
+        tools.INSTRUCTIONS,
+        tools.tools(app.state.books, app.state.sharing),
+        scopes=SCOPES,
     )
 
     app.add_middleware(GZipMiddleware, minimum_size=2048)
