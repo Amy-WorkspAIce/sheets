@@ -3,12 +3,10 @@ import { createRoot } from "react-dom/client";
 import { App } from "./App";
 import { followSuiteTheme } from "./suite/theme";
 import { takeKeyFromUrl } from "./api";
-// Brand foundation, vendored from github.com/Amy-WorkspAIce/brand: fonts, then tokens.
 import "./brand/fonts/fonts.css";
 import "./brand/tokens.css";
 import "./styles.css";
 
-// Follow the theme set in the hub (when this app was opened from one).
 followSuiteTheme("sheets");
 
 void takeKeyFromUrl().then((signInError) =>

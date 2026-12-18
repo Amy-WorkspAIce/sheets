@@ -14,9 +14,7 @@ import statistics
 from collections.abc import Callable
 from dataclasses import dataclass
 
-# ---- addresses ----
-
-MAX_COLS = 702  # A..ZZ
+MAX_COLS = 702
 MAX_ROWS = 100_000
 CELL = re.compile(r"^\$?([A-Za-z]{1,2})\$?(\d{1,6})$")
 
@@ -64,9 +62,6 @@ def parse_range(text: str) -> tuple[int, int, int, int] | None:
     if not a or not b:
         return None
     return min(a[0], b[0]), min(a[1], b[1]), max(a[0], b[0]), max(a[1], b[1])
-
-
-# ---- values ----
 
 
 class Err(str):
@@ -121,12 +116,9 @@ def parse_input(raw: str):
     return s, None
 
 
-# ---- parsing ----
-
-
 @dataclass
 class Tok:
-    kind: str  # num str ref name op ( ) , : err bool
+    kind: str
     text: str
 
 
@@ -165,10 +157,6 @@ def tokenize(src: str) -> list[Tok]:
     return out
 
 
-# Tree nodes are tuples: ("num", v) ("str", v) ("bool", v) ("err", v) ("ref", sheet, r, c)
-# ("range", sheet, t, l, b, r) ("call", NAME, [args]) ("bin", op, a, b) ("neg", a) ("pct", a)
-
-
 class Parser:
     PREC = {"=": 1, "<>": 1, "<": 1, ">": 1, "<=": 1, ">=": 1, "&": 2, "+": 3, "-": 3,
             "*": 4, "/": 4, "^": 5}  # fmt: skip
@@ -200,7 +188,6 @@ class Parser:
             if prec < min_prec:
                 break
             self.take()
-            # ^ groups to the right; everything else to the left.
             right = self.expr(prec if t.text == "^" else prec + 1)
             left = ("bin", t.text, left, right)
         return left
@@ -277,9 +264,6 @@ class Parser:
 def parse(formula: str):
     """The tree for a formula (without its leading =). Raises FormulaError."""
     return Parser(formula).parse()
-
-
-# ---- evaluation ----
 
 
 class Range:
@@ -399,7 +383,7 @@ def _match(value, values: list, mode: int) -> int | None:
     if mode == 0:
         return next((i for i, v in enumerate(values) if _lookup_eq(v, value)), None)
     best = None
-    for i, v in enumerate(values):  # sorted ascending: last value <= the target
+    for i, v in enumerate(values):
         if v is None:
             continue
         try:
@@ -738,7 +722,7 @@ def _index(rng, row, col=None):
     rows = _arg_range(rng).rows
     r = int(_num(row)) - 1
     c = int(_num(col)) - 1 if col is not None else 0
-    if len(rows) == 1 and col is None:  # a single row: the number picks a column
+    if len(rows) == 1 and col is None:
         r, c = 0, r
     if r < 0 or c < 0 or r >= len(rows) or c >= len(rows[0]):
         raise _Raise(REF)
@@ -758,7 +742,6 @@ def _xlookup(value, look, ret, missing=None):
     return vals[i]
 
 
-# Functions that take errors as values instead of propagating them.
 ERROR_AWARE = {"IFERROR", "ISERROR", "IF"}
 RANGE_ARGS = {"SUM", "PRODUCT", "AVERAGE", "MEDIAN", "MIN", "MAX", "COUNT", "COUNTA",
               "COUNTBLANK", "AND", "OR", "CONCAT", "CONCATENATE", "TEXTJOIN", "SUMIF",
@@ -881,7 +864,6 @@ class Workbook:
             if isinstance(x, bool) != isinstance(y, bool) or (
                 isinstance(x, str) != isinstance(y, str)
             ):
-                # Different kinds: numbers < text < booleans, as in spreadsheets.
                 rank = {bool: 2, str: 1}
                 c = (rank.get(type(x), 0) > rank.get(type(y), 0)) - (
                     rank.get(type(x), 0) < rank.get(type(y), 0)
@@ -921,7 +903,7 @@ class Workbook:
         f = FUNCTIONS.get(name)
         if f is None:
             raise _Raise(NAME)
-        if name == "IF":  # only the branch taken is evaluated
+        if name == "IF":
             if not args or len(args) > 3:
                 raise _Raise(VALUE)
             cond = self._scalar(args[0], sheet)
@@ -945,9 +927,6 @@ class Workbook:
 
 def compute(sheets: dict[str, dict[str, str]]) -> dict[str, dict[str, object]]:
     return Workbook(sheets).compute()
-
-
-# ---- display ----
 
 
 def display(value, fmt: str | None = None) -> str:

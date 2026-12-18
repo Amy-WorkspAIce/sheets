@@ -55,14 +55,14 @@ async def require_api_key(
     expected: str = request.app.state.api_key
     token = credentials.credentials if credentials else ""
     if token and hmac.compare_digest(token.encode(), expected.encode()):
-        request.state.scopes = None  # the main key: no limit
+        request.state.scopes = None
         return
     people = getattr(request.app.state, "people", None)
     person = people.actor(token) if people is not None else None
-    if person is not None:  # signed in through the hub: what they own or was shared with them
+    if person is not None:
         request.state.scopes = None
         request.state.actor = person
-        use(person)  # for code without the request (the files API)
+        use(person)
         return
     accounts = getattr(request.app.state, "hub_accounts", None)
     if accounts is None or not token:
@@ -71,4 +71,4 @@ async def require_api_key(
             detail="Missing or invalid API key",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    accounts.authorize(request, token)  # a hub service account: only what its scopes allow
+    accounts.authorize(request, token)

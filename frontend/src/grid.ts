@@ -1,4 +1,3 @@
-// Cell addresses, value display and clipboard helpers for the grid.
 
 import type { NumberFormat, Style, Value } from "./api";
 

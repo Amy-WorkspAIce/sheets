@@ -42,7 +42,6 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
             await sweeper
         await app.state.http.aclose()
 
-    # A restore staged by POST /api/backup/restore is swapped in before the data opens.
     apply_pending_restore(settings.data_dir)
     app = FastAPI(title="Sheets", version=__version__, lifespan=lifespan)
     app.state.settings = settings
@@ -54,7 +53,6 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
                               "Sheets", "shs_")  # fmt: skip
     app.state.http = http or httpx.AsyncClient(timeout=30)
     app.state.books = Workbooks(Database(settings.data_dir / "sheets.db"), Events())
-    # Owners and sharing (AMY-54): workbooks from before accounts stay open to everyone.
     app.state.sharing = Sharing(app.state.people, "workbook", "workbook", param="wb_id")
     app.state.sharing.adopt(app.state.books.db.all_ids())
     app.state.books.key = app.state.api_key
@@ -85,7 +83,7 @@ async def _empty_trash_daily(app: FastAPI) -> None:
             gone = app.state.books.db.purge_older_than(app.state.settings.trash_days * 86400)
             if gone:
                 log.info("Emptied %d workbook(s) from the trash", gone)
-        except Exception:  # noqa: BLE001 - never stop the loop
+        except Exception:  # noqa: BLE001
             log.exception("Emptying the trash failed")
         await asyncio.sleep(86400)
 

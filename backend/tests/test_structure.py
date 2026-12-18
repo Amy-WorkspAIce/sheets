@@ -72,9 +72,7 @@ def test_insert_and_delete_rows_across_sheets():
     assert r == {"A1": "=Data!A5", "A2": "=SUM(Data!A1:A5)", "A3": "='Data'!$A$4", "A4": "=A1"}
     assert vals(data)["A6"] == 6 and vals(data, "Report")["A2"] == 6
 
-    data = apply(
-        data, {"op": "delete_rows", "sheet": "Data", "at": 3, "count": 1}
-    )  # row 4: the "2"
+    data = apply(data, {"op": "delete_rows", "sheet": "Data", "at": 3, "count": 1})
     assert cells(data, "Report")["A3"] == "=#REF!" and vals(data, "Report")["A3"] == "#REF!"
     assert cells(data)["A5"] == "=SUM(A1:A4)" and vals(data)["A5"] == 4
 
@@ -171,7 +169,7 @@ def test_merge_freeze_cf_rules():
 def test_old_workbooks_get_the_extras(client):
     wb = client.post("/api/workbooks", headers=AUTH, json={"title": "Old"}).json()
     db = client.app.state.books.db
-    with db.connect() as conn:  # a workbook saved by v0.1
+    with db.connect() as conn:
         conn.execute("UPDATE workbooks SET data = ? WHERE id = ?",
                      ('{"sheets": [{"id": "s1", "name": "Sheet1", "rows": 100, "cols": 26, "cells": {"A1": "1"}, "styles": {}, "widths": {}}]}', wb["id"]))  # fmt: skip
     got = client.get(f"/api/workbooks/{wb['id']}", headers=AUTH).json()

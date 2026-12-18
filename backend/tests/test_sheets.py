@@ -28,11 +28,9 @@ def test_create_edit_and_compute(client):
     assert resp.status_code == 200
     got = resp.json()
     assert got["values"][sid] == {"A1": 10, "A2": 5, "A3": 15, "B1": 0.12}
-    # Typing "$5" or "12%" picks the number format.
     styles = got["data"]["sheets"][0]["styles"]
     assert styles["A2"] == {"nf": "currency"} and styles["B1"] == {"nf": "percent"}
 
-    # Clearing a cell, styles, widths, sheets.
     got = edit(client, wb["id"], [
         {"op": "set", "sheet": sid, "cells": {"A2": None}},
         {"op": "style", "sheet": sid, "cells": {"A1": {"b": True, "align": "center"}}},
@@ -45,12 +43,10 @@ def test_create_edit_and_compute(client):
     assert got["data"]["sheets"][0]["styles"]["A1"] == {"b": True, "align": "center"}
     assert got["data"]["sheets"][0]["widths"] == {"A": 180}
 
-    # Renaming a sheet carries formulas along.
     got = edit(client, wb["id"], [{"op": "rename_sheet", "sheet": sid, "name": "Q3 plan"}]).json()
     assert got["data"]["sheets"][1]["cells"]["A1"] == "='Q3 plan'!A3*2"
     assert got["values"][data_id]["A1"] == 20
 
-    # Mistakes come back as 400 with the reason.
     bad = edit(client, wb["id"], [{"op": "set", "sheet": "Nope", "cells": {"A1": "1"}}])
     assert bad.status_code == 400 and "No sheet" in bad.json()["detail"]
     assert edit(client, wb["id"], [{"op": "delete_sheet", "sheet": data_id},
@@ -73,7 +69,7 @@ def test_history_list_and_trash(client):
     edit(client, wb["id"], [{"op": "set", "sheet": sid, "cells": {"A1": "first"}}])
     edit(client, wb["id"], [{"op": "set", "sheet": sid, "cells": {"A1": "second"}}])
     revs = client.get(f"/api/workbooks/{wb['id']}/revisions", headers=AUTH).json()
-    assert len(revs) == 1  # the user's quick edits coalesce
+    assert len(revs) == 1
     client.app.state.books.edit(wb["id"], [{"op": "set", "sheet": sid, "cells": {"A1": "amy"}}],
                                 author="amy", note="Amy", new_revision=True)  # fmt: skip
     revs = client.get(f"/api/workbooks/{wb['id']}/revisions", headers=AUTH).json()

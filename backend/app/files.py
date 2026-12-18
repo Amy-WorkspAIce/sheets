@@ -59,7 +59,7 @@ def _import_csv(title: str, data: bytes, delimiter: str | None) -> dict:
 def _import_xlsx(data: bytes) -> dict:
     try:
         wb = load_workbook(io.BytesIO(data), data_only=False)
-    except Exception as exc:  # noqa: BLE001 - any parse failure means "not an Excel file"
+    except Exception as exc:  # noqa: BLE001
         raise ValueError("That doesn't look like an Excel workbook (.xlsx).") from exc
     sheets = []
     total = 0
@@ -108,7 +108,7 @@ def _import_xlsx(data: bytes) -> dict:
         for letter, dim in ws.column_dimensions.items():
             if dim.width:
                 widths[letter] = int(dim.width * 7 + 5)
-        frozen = ws.freeze_panes  # the top-left cell that isn't frozen, like "B2"
+        frozen = ws.freeze_panes
         rows = cols = 0
         if frozen and (f := parse_ref(str(frozen))):
             rows, cols = f

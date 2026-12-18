@@ -27,7 +27,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.metadata]
-allow-direct-references = true  # amy-common is pinned to a GitHub release
+allow-direct-references = true
 
 [tool.hatch.build.targets.wheel]
 packages = ["app"]
@@ -42,9 +42,7 @@ ignore = ["S101"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["S105", "S106", "E501"]
-# SQL reads better on one line; column names and clauses in f-strings come from fixed strings.
 "app/db.py" = ["E501", "S608"]
-# The tool table and the function table read better with one entry per line.
 "app/tools.py" = ["E501"]
 "app/formulas.py" = ["E501"]
 "app/structure.py" = ["E501"]

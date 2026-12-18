@@ -60,8 +60,6 @@ def ensure(data: dict) -> dict:
     return data
 
 
-# ---- the sheet's extras, checked ----
-
 CF_TYPES = ("greater", "less", "between", "equal", "text_contains", "blank", "not_blank",
             "color_scale")  # fmt: skip
 SERIES_IN = ("columns", "rows")
@@ -310,7 +308,7 @@ def apply(data: dict, ops: list[dict]) -> dict:
     data = ensure(copy.deepcopy(data))
     for op in ops:
         kind = op.get("op")
-        if kind == "set":  # {"sheet", "cells": {"A1": "raw" | null}}
+        if kind == "set":
             sheet = find_sheet(data, op.get("sheet"))
             for a, v in (op.get("cells") or {}).items():
                 key = _cell_key(a)
@@ -321,11 +319,10 @@ def apply(data: dict, ops: list[dict]) -> dict:
                     sheet["cells"].pop(key, None)
                 else:
                     sheet["cells"][key] = text
-                    # Typing "12%", "$5" or a date also picks the matching number format.
                     if (nf := auto_format(text)) and "nf" not in sheet["styles"].get(key, {}):
                         sheet["styles"][key] = {**sheet["styles"].get(key, {}), "nf": nf}
             _fit(sheet, sheet["rows"], sheet["cols"])
-        elif kind == "style":  # {"sheet", "cells": {"A1": {...} | null}, "merge": true}
+        elif kind == "style":
             sheet = find_sheet(data, op.get("sheet"))
             for a, st in (op.get("cells") or {}).items():
                 key = _cell_key(a)
@@ -339,16 +336,16 @@ def apply(data: dict, ops: list[dict]) -> dict:
                     sheet["styles"][key] = clean
                 else:
                     sheet["styles"].pop(key, None)
-        elif kind == "width":  # {"sheet", "col": "B", "px": 140}
+        elif kind == "width":
             sheet = find_sheet(data, op.get("sheet"))
             col = str(op.get("col") or "").upper()
             if not re.fullmatch(r"[A-Z]{1,2}", col):
                 raise BookError("Give a column letter.")
             sheet["widths"][col] = max(30, min(800, int(op.get("px") or 100)))
-        elif kind == "grow":  # {"sheet", "rows", "cols"}
+        elif kind == "grow":
             sheet = find_sheet(data, op.get("sheet"))
             _fit(sheet, int(op.get("rows") or 0), int(op.get("cols") or 0))
-        elif kind == "add_sheet":  # {"name", "id"?}
+        elif kind == "add_sheet":
             if len(data["sheets"]) >= MAX_SHEETS:
                 raise BookError(f"A workbook holds at most {MAX_SHEETS} sheets.")
             name = _name_ok(data, str(op.get("name") or f"Sheet{len(data['sheets']) + 1}"))
@@ -356,23 +353,22 @@ def apply(data: dict, ops: list[dict]) -> dict:
             if op.get("id"):
                 sheet["id"] = str(op["id"])[:16]
             data["sheets"].append(sheet)
-        elif kind == "rename_sheet":  # {"sheet", "name"}
+        elif kind == "rename_sheet":
             sheet = find_sheet(data, op.get("sheet"))
             new = _name_ok(data, str(op.get("name") or ""), but=sheet)
             old, sheet["name"] = sheet["name"], new
             _rename_refs(data, old, new)
-        elif kind == "delete_sheet":  # {"sheet"}
+        elif kind == "delete_sheet":
             sheet = find_sheet(data, op.get("sheet"))
             if len(data["sheets"]) == 1:
                 raise BookError("A workbook needs at least one sheet.")
             data["sheets"].remove(sheet)
-        elif kind == "move_sheet":  # {"sheet", "to": index}
+        elif kind == "move_sheet":
             sheet = find_sheet(data, op.get("sheet"))
             data["sheets"].remove(sheet)
             to = max(0, min(len(data["sheets"]), int(op.get("to") or 0)))
             data["sheets"].insert(to, sheet)
         elif kind in ("insert_rows", "delete_rows", "insert_cols", "delete_cols"):
-            # {"sheet", "at": 0-based index, "count"}
             sheet = find_sheet(data, op.get("sheet"))
             axis = "rows" if kind.endswith("rows") else "cols"
             try:
@@ -390,7 +386,7 @@ def apply(data: dict, ops: list[dict]) -> dict:
             if not delete and sheet[axis] + count > limit:
                 raise BookError("That would make the sheet too big.")
             structure.shift_sheet(data, sheet, axis, at, count, delete)
-        elif kind == "sort":  # {"sheet", "range", "by": [{"col": "B", "desc": false}], "header"}
+        elif kind == "sort":
             sheet = find_sheet(data, op.get("sheet"))
             rng = _range(op.get("range"))
             by = []
@@ -404,16 +400,16 @@ def apply(data: dict, ops: list[dict]) -> dict:
                 raise BookError("Say which column to sort by.")
             vals = values(data)[sheet["id"]]
             structure.sort_rows(sheet, vals, rng, by, bool(op.get("header")))
-        elif kind == "set_filter":  # {"sheet", "range", "criteria"}
+        elif kind == "set_filter":
             sheet = find_sheet(data, op.get("sheet"))
             sheet["filter"] = filter_spec(
                 {"range": op.get("range"), "criteria": op.get("criteria")}
             )
         elif kind == "clear_filter":
             find_sheet(data, op.get("sheet"))["filter"] = None
-        elif kind == "freeze":  # {"sheet", "rows", "cols"}
+        elif kind == "freeze":
             find_sheet(data, op.get("sheet"))["freeze"] = _freeze(op)
-        elif kind == "merge":  # {"sheet", "range"}
+        elif kind == "merge":
             sheet = find_sheet(data, op.get("sheet"))
             rng = _range(op.get("range"))
             if (rng[0], rng[1]) == (rng[2], rng[3]):
@@ -423,25 +419,24 @@ def apply(data: dict, ops: list[dict]) -> dict:
                 raise BookError("That overlaps merged cells; unmerge them first.")
             if len(current) >= MAX_MERGES:
                 raise BookError("Too many merged areas.")
-            # Only the top-left cell's content is kept, as in other spreadsheets.
             for r in range(rng[0], rng[2] + 1):
                 for c in range(rng[1], rng[3] + 1):
                     if (r, c) != (rng[0], rng[1]):
                         sheet["cells"].pop(addr(r, c), None)
             sheet["merges"].append(range_text(rng))
-        elif kind == "unmerge":  # {"sheet", "range"}: every merge touching it
+        elif kind == "unmerge":
             sheet = find_sheet(data, op.get("sheet"))
             rng = _range(op.get("range"))
             sheet["merges"] = [m for m in sheet["merges"] if not _overlap(parse_range_text(m), rng)]
-        elif kind == "add_cf":  # {"sheet", "rule"}
+        elif kind == "add_cf":
             sheet = find_sheet(data, op.get("sheet"))
             if len(sheet["cf"]) >= MAX_RULES:
                 raise BookError(f"A sheet holds at most {MAX_RULES} conditional formats.")
             sheet["cf"].append(cf_rule(op.get("rule")))
-        elif kind == "delete_cf":  # {"sheet", "id"}
+        elif kind == "delete_cf":
             sheet = find_sheet(data, op.get("sheet"))
             sheet["cf"] = [r for r in sheet["cf"] if r["id"] != op.get("id")]
-        elif kind == "clear_cf":  # {"sheet", "range"?}: rules touching the range, or all
+        elif kind == "clear_cf":
             sheet = find_sheet(data, op.get("sheet"))
             if op.get("range"):
                 rng = _range(op["range"])
@@ -450,7 +445,7 @@ def apply(data: dict, ops: list[dict]) -> dict:
                 ]
             else:
                 sheet["cf"] = []
-        elif kind == "add_chart":  # {"sheet", "chart"}
+        elif kind == "add_chart":
             sheet = find_sheet(data, op.get("sheet"))
             if len(sheet["charts"]) >= MAX_CHARTS:
                 raise BookError(f"A sheet holds at most {MAX_CHARTS} charts.")
@@ -458,7 +453,7 @@ def apply(data: dict, ops: list[dict]) -> dict:
             if any(c["id"] == spec["id"] for c in sheet["charts"]):
                 raise BookError("There is already a chart with that id.")
             sheet["charts"].append(spec)
-        elif kind == "update_chart":  # {"sheet", "id", "chart": {fields}}
+        elif kind == "update_chart":
             sheet = find_sheet(data, op.get("sheet"))
             i = next((i for i, c in enumerate(sheet["charts"]) if c["id"] == op.get("id")), None)
             if i is None:
@@ -466,7 +461,7 @@ def apply(data: dict, ops: list[dict]) -> dict:
             sheet["charts"][i] = chart_spec(
                 {**(op.get("chart") or {}), "id": op["id"]}, sheet["charts"][i]
             )
-        elif kind == "delete_chart":  # {"sheet", "id"}
+        elif kind == "delete_chart":
             sheet = find_sheet(data, op.get("sheet"))
             sheet["charts"] = [c for c in sheet["charts"] if c["id"] != op.get("id")]
         else:
@@ -474,9 +469,6 @@ def apply(data: dict, ops: list[dict]) -> dict:
     if sum(len(s["cells"]) for s in data["sheets"]) > MAX_CELLS:
         raise BookError(f"A workbook holds at most {MAX_CELLS:,} filled cells.")
     return data
-
-
-# ---- reading ----
 
 
 def values(data: dict) -> dict[str, dict[str, object]]:

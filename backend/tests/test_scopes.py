@@ -26,11 +26,10 @@ def test_hub_service_account_gets_only_its_scopes(client):
     assert client.get("/api/workbooks", headers=bot).status_code == 200
     r = client.post("/api/workbooks", json={"name": "Budget"}, headers=bot)
     assert r.status_code == 403 and "files:write" in r.json()["detail"]
-    assert client.get("/api/backup", headers=bot).status_code in (401, 403)  # main key only
+    assert client.get("/api/backup", headers=bot).status_code in (401, 403)
     assert client.put("/api/service-accounts/hub/r2", json=body, headers=bot).status_code == 403
     assert client.get("/api/service-accounts/me", headers=bot).json()["scopes"] == ["files:read"]
 
-    # Over MCP: only the tools its scopes allow.
     def rpc(method, params):
         msg = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
         return client.post("/mcp", json=msg, headers=bot).json()["result"]

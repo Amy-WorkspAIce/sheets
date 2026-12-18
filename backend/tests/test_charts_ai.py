@@ -84,7 +84,6 @@ def test_chart_data_and_picture(client):
         {"name": "North", "values": [10.0, 14.0, 19.0]}, {"name": "South", "values": [7.0, 9.0, 11.0]}])  # fmt: skip
     assert sheetcharts.data({**spec, "series_in": "rows"}, vals)[0] == ["North", "South"]
 
-    # The picture loads without the key (an <img> can't send it), but only at its signed address.
     png = client.get(chart["src"])
     assert png.status_code == 200 and png.headers["content-type"] == "image/png"
     assert Image.open(io.BytesIO(png.content)).size[0] > 500
@@ -92,7 +91,6 @@ def test_chart_data_and_picture(client):
     assert client.get(chart["src"], headers={"If-None-Match": etag}).status_code == 304
     assert client.get(f"/charts/{wb_id}/c1/{'0' * 32}.png").status_code == 404
 
-    # New data, new picture.
     client.patch(
         f"/api/workbooks/{wb_id}",
         headers=AUTH,
@@ -100,7 +98,6 @@ def test_chart_data_and_picture(client):
     )
     assert client.get(chart["src"], headers={"If-None-Match": etag}).status_code == 200
 
-    # A chart over empty cells still draws (a message instead of a chart).
     client.patch(f"/api/workbooks/{wb_id}", headers=AUTH, json={"ops": [
         {"op": "update_chart", "sheet": sid, "id": "c1", "chart": {"range": "H1:J5"}}]})  # fmt: skip
     assert client.get(chart["src"]).status_code == 200

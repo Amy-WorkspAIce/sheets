@@ -56,7 +56,7 @@ def test_references_and_ranges():
     })  # fmt: skip
     assert v["B1"] == 20 and v["B2"] == 30 and v["B3"] == 15 and v["B4"] == 2
     assert v["B5"] == 3 and v["B6"] == 20 and v["B7"] == "#VALUE!" and v["B8"] == 50
-    assert v["B9"] == 1  # empty cells count as 0
+    assert v["B9"] == 1
 
 
 def test_errors_spread_and_cycles():

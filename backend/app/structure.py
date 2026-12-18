@@ -17,8 +17,6 @@ from collections.abc import Callable
 
 from app.formulas import addr, col_index, col_name, parse_input, parse_ref
 
-# A cell or range reference, optionally on another sheet. Text in quotes is skipped by the
-# caller; the lookarounds keep function names (LOG10) and sheet names from matching.
 REF = re.compile(
     r"(?<![\w.$'!:])(?P<sheet>(?:'(?:[^']|'')+'|[A-Za-z_][\w.]*)!)?"
     r"(?P<a>\$?[A-Za-z]{1,2}\$?\d{1,7})(?::(?P<b>\$?[A-Za-z]{1,2}\$?\d{1,7}))?(?![\w(!])"
@@ -26,7 +24,7 @@ REF = re.compile(
 PART = re.compile(r"^(\$?)([A-Za-z]{1,2})(\$?)(\d+)$")
 STRING = re.compile(r'("(?:[^"]|"")*")')
 
-Range = tuple[int, int, int, int]  # top, left, bottom, right (0-based, inclusive)
+Range = tuple[int, int, int, int]
 
 
 def _sheet_of(prefix: str | None) -> str | None:
@@ -65,9 +63,6 @@ def map_refs(formula: str, fn: Callable[[str | None, str, str | None], str | Non
 
     pieces = STRING.split(formula)
     return "".join(p if i % 2 else REF.sub(one, p) for i, p in enumerate(pieces))
-
-
-# ---- insert / delete ----
 
 
 def shift_index(i: int, at: int, count: int, delete: bool) -> int | None:
@@ -198,7 +193,6 @@ def shift_sheet(data: dict, sheet: dict, axis: str, at: int, count: int, delete:
                 s["cells"][a] = rewrite_for_shift(
                     v, s["name"], sheet["name"], axis, at, count, delete
                 )
-    # Extras that sit on ranges move (or go, when their range is deleted).
     sheet["merges"] = [range_text(r) for m in sheet.get("merges", [])
                        if (r := shift_range(parse_range_text(m), axis, at, count, delete))]  # fmt: skip
     keep = []
@@ -215,7 +209,7 @@ def shift_sheet(data: dict, sheet: dict, axis: str, at: int, count: int, delete:
         ar, ac = parse_ref(ch["anchor"]) or (0, 0)
         i = ar if axis == "rows" else ac
         j = shift_index(i, at, count, delete)
-        j = at if j is None else j  # its anchor row/column went: it sits where they were
+        j = at if j is None else j
         ar, ac = (j, ac) if axis == "rows" else (ar, j)
         charts.append({**ch, "range": range_text(r), "anchor": addr(ar, ac)})
     sheet["charts"] = charts
@@ -234,9 +228,6 @@ def shift_sheet(data: dict, sheet: dict, axis: str, at: int, count: int, delete:
             sheet["filter"] = {"range": range_text(r), "criteria": crit}
     size = "rows" if axis == "rows" else "cols"
     sheet[size] = max(1, sheet[size] + (-count if delete else count))
-
-
-# ---- sort ----
 
 
 def _sort_key(v):
@@ -262,7 +253,6 @@ def sort_rows(
         return
     rows = list(range(top, bottom + 1))
     order = rows[:]
-    # One stable sort per key, last key first; blanks always go last.
     for c, desc in reversed(by):
         filled = [r for r in order if values.get(addr(r, c)) not in (None, "")]
         blank = [r for r in order if values.get(addr(r, c)) in (None, "")]
@@ -282,8 +272,6 @@ def sort_rows(
             if src in old_styles:
                 sheet["styles"][dst] = old_styles[src]
 
-
-# ---- filters and conditional formats ----
 
 OPS = (">", "<", ">=", "<=", "=", "<>")
 

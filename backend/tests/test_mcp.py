@@ -63,7 +63,6 @@ def test_amy_builds_and_reads_a_budget(client, mcp):
     _, err = mcp.call("clear_range", workbook="Trip budget", range="A8:B8")
     assert not err
 
-    # The grid sees what Amy did, and history says it was Amy.
     wb = client.get("/api/workbooks", headers=AUTH).json()[0]
     revs = client.get(f"/api/workbooks/{wb['id']}/revisions", headers=AUTH).json()
     assert {r["author"] for r in revs} == {"amy"} and len(revs) == 5

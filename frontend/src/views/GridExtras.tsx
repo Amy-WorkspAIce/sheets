@@ -3,7 +3,6 @@ import type { Api, CfRule, CfType, Chart, ChartType, Criterion, Sheet, Value } f
 import { addr, cellsIn, colIndex, parseAddr, type Rect } from "../grid";
 import { Icon } from "../icons";
 
-// ---- ranges ----
 
 export function parseRange(text: string): Rect | null {
   const [a, b] = text.split(":");
@@ -15,7 +14,6 @@ export function parseRange(text: string): Rect | null {
 
 const shown = (v: Value | undefined) => (v === null || v === undefined ? "" : typeof v === "boolean" ? (v ? "TRUE" : "FALSE") : typeof v === "number" ? String(Number(v.toPrecision(10))) : v);
 
-// ---- filters ----
 
 function num(v: string | number | undefined): number | null {
   if (typeof v === "number") return v;
@@ -50,7 +48,6 @@ export function rowPasses(values: Record<string, Value>, r: number, criteria: Re
   return true;
 }
 
-// ---- conditional formats ----
 
 export type CellLook = { bg?: string; color?: string; b?: boolean };
 
@@ -112,7 +109,6 @@ function matches(rule: CfRule, v: Value | undefined): boolean {
   }
 }
 
-// ---- menus ----
 
 export type MenuItem = { label: string; run: () => void; disabled?: boolean; danger?: boolean } | "sep";
 
@@ -263,7 +259,6 @@ export function FilterMenu({
   );
 }
 
-// ---- dialogs ----
 
 const SWATCHES = ["#e34948", "#eb6834", "#eda100", "#1baf7a", "#2a78d6", "#6250d6", "#e87ba4", "#ffffff", "#1d1b20"];
 const CF_NAMES: [CfType, string][] = [
@@ -466,7 +461,6 @@ function Dialog({ title, onClose, children }: { title: string; onClose: () => vo
   );
 }
 
-// ---- charts on the sheet ----
 
 type Geometry = { left: (c: number) => number; top: (r: number) => number; cellAt: (x: number, y: number) => [number, number] };
 
@@ -479,8 +473,6 @@ export function ChartLayer({ charts, geo, onUpdate, onDelete }: {
 }) {
   const [drag, setDrag] = useState<{ id: string; dx: number; dy: number; dw: number; dh: number } | null>(null);
 
-  // Pointer events, so charts move and resize on phones too (AMY-84): with a finger, hold
-  // for a moment first; moving straight away scrolls the sheet instead.
   function start(e: React.PointerEvent, ch: Chart, mode: "move" | "size") {
     if (e.button !== 0) return;
     e.stopPropagation();
@@ -564,7 +556,6 @@ export function ChartLayer({ charts, geo, onUpdate, onDelete }: {
   );
 }
 
-// ---- AI ----
 
 export function AiPanel({ api, wbId, sheet, selection, focus, onFill, onClose, onError }: {
   api: Api;

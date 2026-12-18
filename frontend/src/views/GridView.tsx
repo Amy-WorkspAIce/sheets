@@ -27,7 +27,6 @@ const ROW_H = 26;
 const HEAD_W = 52;
 const DEFAULT_W = 100;
 const OVERSCAN = 8;
-// This tab's id, so it can tell its own change events from Amy's or another tab's.
 const CLIENT = Math.random().toString(36).slice(2, 10);
 
 type Pos = [number, number];
@@ -85,10 +84,8 @@ function applyLocal(sheets: Sheet[], ops: Op[]): Sheet[] {
  */
 export function GridView({ api, id, onError, go }: Props) {
   const [wb, setWb] = useState<Workbook | null>(null);
-  // Parts the hub's admin can turn off (AMY-87).
   const chartsOn = useFeature("charts");
   const aiOn = useFeature("ai");
-  // Sharing (AMY-54): a viewer looks but doesn't change; Share shows once people sign in.
   const [accounts, setAccounts] = useState(false);
   const viewOnly = useRef(false);
   viewOnly.current = wb?.role === "viewer";
@@ -143,7 +140,6 @@ export function GridView({ api, id, onError, go }: Props) {
     void load();
   }, [load]);
 
-  // Changes from Amy or another tab: reload (once nothing of ours is in flight).
   useEffect(
     () =>
       follow(api, id, (e) => {
@@ -174,7 +170,6 @@ export function GridView({ api, id, onError, go }: Props) {
         return;
       }
       if (ops.some((o) => STRUCTURAL.has(o.op))) {
-        // Rows and cells moved: old undo steps would land in the wrong places. History keeps it.
         history.current = { undo: [], redo: [] };
         record = null;
       }
@@ -190,7 +185,6 @@ export function GridView({ api, id, onError, go }: Props) {
         try {
           const res = await api.edit(id, ops, { ...extra, client: CLIENT });
           pending.current--;
-          // While more edits are in flight keep the local cells (they're newer); take values.
           setWb((w) => (pending.current && w ? { ...res, data: w.data } : res));
           if (!pending.current) setStatus("saved");
         } catch (e) {
@@ -204,7 +198,6 @@ export function GridView({ api, id, onError, go }: Props) {
     [api, id, onError, load],
   );
 
-  // ---- editing cells ----
 
   function rawAt(r: number, c: number) {
     return sheet?.cells[addr(r, c)] ?? "";
@@ -289,7 +282,6 @@ export function GridView({ api, id, onError, go }: Props) {
     const [r, c] = focus;
     const m = merges.anchors.get(addr(r, c));
     if (far) return moveTo([dr ? order[dr > 0 ? order.length - 1 : 0] : r, dc ? (dc > 0 ? (sheet?.cols ?? 1) - 1 : 0) : c], extend);
-    // Leaving a merged area steps past all of it.
     const fromR = m && dr > 0 ? m.bottom : r;
     const fromC = m && dc > 0 ? m.right : c;
     moveTo([dr ? stepRow(fromR, dr) : r, fromC + dc], extend);
@@ -308,7 +300,7 @@ export function GridView({ api, id, onError, go }: Props) {
     const el = scroller.current;
     if (!el) return;
     if (r >= frozenRows) {
-      const top = rowTop(r); // in the grid, header included
+      const top = rowTop(r);
       const stuck = ROW_H * (1 + frozenRows);
       if (top - stuck < el.scrollTop) el.scrollTop = top - stuck;
       else if (top + ROW_H > el.scrollTop + el.clientHeight) el.scrollTop = top + ROW_H - el.clientHeight + 2;
@@ -322,7 +314,6 @@ export function GridView({ api, id, onError, go }: Props) {
     }
   }
 
-  // ---- keyboard ----
 
   function onGridKey(e: React.KeyboardEvent) {
     if (editing || !sheet) return;
@@ -388,13 +379,11 @@ export function GridView({ api, id, onError, go }: Props) {
       e.preventDefault();
       cancel();
     } else if (editing?.from === "cell" && !editing.text.startsWith("=") && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
-      // Typing a value: arrows move on, like in other spreadsheets.
       e.preventDefault();
       commit(e.key === "ArrowUp" ? [-1, 0] : [1, 0]);
     }
   }
 
-  // ---- clipboard ----
 
   function onCopy(e: React.ClipboardEvent, cut = false) {
     if (editing || !sheet) return;
@@ -430,7 +419,6 @@ export function GridView({ api, id, onError, go }: Props) {
     const ours = clip.current && clip.current.text.replace(/\r/g, "") === text.replace(/\r/g, "").replace(/\n$/, "") ? clip.current : null;
     const rows = ours ? ours.rows : parseTsv(text);
     const cells: Record<string, string | null> = {};
-    // One value pasted over a selection fills it.
     const single = rows.length === 1 && rows[0].length === 1;
     const target = single ? sel : { top: sel.top, left: sel.left, bottom: sel.top + rows.length - 1, right: sel.left + Math.max(...rows.map((r) => r.length)) - 1 };
     for (const [r, c] of cellsIn(target)) {
@@ -447,13 +435,11 @@ export function GridView({ api, id, onError, go }: Props) {
     setFocus([target.bottom, target.right]);
   }
 
-  // ---- mouse ----
 
   function onCellDown(e: React.MouseEvent, r: number, c: number) {
     if (e.button !== 0) return;
     const ed = editingRef.current;
     if (ed && ed.text.startsWith("=") && (ed.r !== r || ed.c !== c)) {
-      // Building a formula: clicking a cell adds its address.
       e.preventDefault();
       setEditing({ ...ed, text: ed.text + addr(r, c) });
       return;
@@ -501,7 +487,6 @@ export function GridView({ api, id, onError, go }: Props) {
     addEventListener("mouseup", up);
   }
 
-  // ---- structure, filters, charts ----
 
   function usedRect(): Rect | null {
     let rect: Rect | null = null;
@@ -644,7 +629,6 @@ export function GridView({ api, id, onError, go }: Props) {
     });
   }
 
-  // ---- sheets ----
 
   function addSheet() {
     if (!wb) return;
@@ -668,7 +652,6 @@ export function GridView({ api, id, onError, go }: Props) {
     send([{ op: "delete_sheet", sheet: s.id }]);
   }
 
-  // ---- scrolling (only the rows in view are drawn) ----
 
   useLayoutEffect(() => {
     const el = scroller.current;
@@ -686,14 +669,12 @@ export function GridView({ api, id, onError, go }: Props) {
 
   const cols = useMemo(() => Array.from({ length: sheet?.cols ?? 0 }, (_, c) => c), [sheet?.cols]);
 
-  // Column edges (x of each column's left side, header included).
   const colStarts = useMemo(() => {
     const out = [HEAD_W];
     for (let c = 0; c < (sheet?.cols ?? 0); c++) out.push(out[c] + widthOf(c));
     return out;
   }, [sheet?.cols, widthOf]);
 
-  // Rows in display order: frozen rows first (always shown), then the rows the filter keeps.
   const frozenRows = Math.min(sheet?.freeze?.rows ?? 0, sheet?.rows ?? 0);
   const frozenCols = Math.min(sheet?.freeze?.cols ?? 0, sheet?.cols ?? 0);
   const filterRect = sheet?.filter ? parseRange(sheet.filter.range) : null;
@@ -739,7 +720,6 @@ export function GridView({ api, id, onError, go }: Props) {
     [colStarts, order],
   );
 
-  // Merged areas: their top-left cell draws the whole area; the others are covered.
   const merges = useMemo(() => {
     const anchors = new Map<string, Rect>();
     const covered = new Map<string, Rect>();
@@ -756,7 +736,7 @@ export function GridView({ api, id, onError, go }: Props) {
 
   if (!wb || !sheet) return <div className="page muted">Loading…</div>;
 
-  const body = order.length - frozenRows; // rows below the frozen ones that are shown
+  const body = order.length - frozenRows;
   const first = Math.max(0, Math.floor(view.top / ROW_H) - OVERSCAN);
   const last = Math.min(body - 1, Math.ceil((view.top + view.height) / ROW_H) + OVERSCAN);
   const focusAddr = addr(focus[0], focus[1]);
@@ -860,7 +840,6 @@ export function GridView({ api, id, onError, go }: Props) {
     </div>
   );
 
-  // Sum / average / count of the selection, like the status bar in other spreadsheets.
   let count = 0;
   let sum = 0;
   let numbers = 0;

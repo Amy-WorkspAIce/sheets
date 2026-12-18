@@ -75,20 +75,13 @@ async def system(request: Request) -> dict:
             "accounts": bool(s.hub_secret), "me": me.username if me else None}  # fmt: skip
 
 
-# ---- workbooks ----
-
-
 class NewWorkbook(BaseModel):
     title: str = Field(default="Untitled", max_length=300)
 
 
 class Edit(BaseModel):
-    # Operations (see app.book.apply): set, style, width, grow, add/rename/delete/move_sheet,
-    # insert/delete_rows, insert/delete_cols, sort, set/clear_filter, freeze, merge, unmerge,
-    # add/delete/clear_cf, add/update/delete_chart. Applied to the latest version; no conflicts.
     ops: list[dict] = Field(default_factory=list, max_length=5000)
     title: str | None = Field(default=None, max_length=300)
-    # The tab that sent it, so its own change events can be told apart.
     client: str | None = Field(default=None, max_length=64)
 
 
@@ -138,7 +131,7 @@ async def edit_workbook(request: Request, wb_id: str, body: Edit) -> dict:
 async def delete_workbook(request: Request, wb_id: str, forever: bool = False) -> Response:
     books = _books(request)
     if forever:
-        _need(request, wb_id, "owner")  # only the owner empties it from the trash
+        _need(request, wb_id, "owner")
     done = books.db.purge(wb_id) if forever else books.trash(wb_id)
     if not done:
         raise HTTPException(404, "No such workbook" + (" in the trash" if forever else ""))
@@ -152,9 +145,6 @@ async def restore_workbook(request: Request, wb_id: str) -> dict:
     if not _books(request).untrash(wb_id):
         raise HTTPException(404, "No such workbook in the trash")
     return _books(request).view(_get(request, wb_id))
-
-
-# ---- revisions ----
 
 
 @router.get("/workbooks/{wb_id}/revisions")
@@ -183,9 +173,6 @@ async def restore_revision(request: Request, wb_id: str, rev_id: str) -> dict:
         wb_id, rev["data"], rev["title"], "you", f"Restored version {rev['version']}"
     )
     return _books(request).view(wb)
-
-
-# ---- import / export ----
 
 
 @router.get("/workbooks/{wb_id}/export")
@@ -228,9 +215,6 @@ async def import_workbook(request: Request, file: UploadFile = File(...)) -> dic
     return _books(request).view(wb)
 
 
-# ---- charts ----
-
-
 @public.get("/charts/{wb_id}/{chart_id}/{sig}.png")
 async def chart_png(request: Request, wb_id: str, chart_id: str, sig: str) -> Response:
     """A chart's picture, drawn from the current data. No key: images can't send one, so the
@@ -254,9 +238,6 @@ async def chart_png(request: Request, wb_id: str, chart_id: str, sig: str) -> Re
             png = await asyncio.to_thread(sheetcharts.png, spec, vals[sheet["id"]], tag)
             return Response(png, media_type="image/png", headers=headers)
     raise HTTPException(404, "No such chart")
-
-
-# ---- settings and AI ----
 
 
 class SettingsPatch(BaseModel):
@@ -346,9 +327,6 @@ async def ai_fill(request: Request, body: AiRequest) -> dict:
     return {"cells": cells}
 
 
-# ---- live changes ----
-
-
 @router.get("/events")
 async def events(request: Request, workbook: str | None = None) -> StreamingResponse:
     """Server-sent events: {"type": "created" | "changed" | "deleted", "workbook", "version",
@@ -371,7 +349,7 @@ async def events(request: Request, workbook: str | None = None) -> StreamingResp
                     yield ": ping\n\n"
                     continue
                 if channel == ALL and actor and not sharing.role(event.get("workbook", ""), actor):
-                    continue  # someone else's workbook
+                    continue
                 yield f"data: {json.dumps(event)}\n\n"
         finally:
             hub.unsubscribe(channel, q)
@@ -381,9 +359,6 @@ async def events(request: Request, workbook: str | None = None) -> StreamingResp
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
-
-
-# ---- MCP ----
 
 
 @mcp.post("/mcp")

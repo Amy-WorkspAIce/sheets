@@ -224,8 +224,6 @@ class Database:
             ).fetchone()
         return _row(row)
 
-    # ---- settings ----
-
     def setting(self, key: str, default: str | None = None) -> str | None:
         with self.connect() as db:
             row = db.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()

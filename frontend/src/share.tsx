@@ -18,8 +18,8 @@ const json = async <T,>(r: Promise<Response>) => (await (await r).json()) as T;
 export function ShareButton({ api, id, noun, appName, onError, onRole }: {
   api: Client;
   id: string;
-  noun: string; // "workbook", "deck"
-  appName: string; // "Sheets"
+  noun: string;
+  appName: string;
   onError: (e: unknown) => void;
   onRole?: (role: string) => void;
 }) {

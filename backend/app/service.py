@@ -6,7 +6,7 @@ from collections import defaultdict
 from app import book, sheetcharts
 from app.db import Database
 
-ALL = "*"  # the channel for "some workbook was created, changed or deleted"
+ALL = "*"
 
 
 class Events:
@@ -18,7 +18,7 @@ class Events:
     def publish(self, wb_id: str, event: dict) -> None:
         for channel in (wb_id, ALL):
             for q in list(self.queues.get(channel, ())):
-                if not q.full():  # a stalled listener misses events rather than stall us
+                if not q.full():
                     q.put_nowait({"workbook": wb_id, **event})
 
     def subscribe(self, channel: str) -> asyncio.Queue:
@@ -48,7 +48,6 @@ class Workbooks:
             },  # fmt: skip
         )
 
-    # The app's key, to sign chart picture addresses (set at startup).
     key: str = ""
 
     def view(self, wb: dict) -> dict:

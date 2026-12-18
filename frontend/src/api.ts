@@ -1,4 +1,3 @@
-// Client for the Sheets API.
 
 const PREFIX = "amy.sheets.";
 
@@ -136,7 +135,7 @@ export type WorkbookSummary = {
   updated_at: number;
   updated_by: string;
   deleted_at: number | null;
-  role?: "owner" | "editor" | "viewer"; // yours, when you're signed in (AMY-54)
+  role?: "owner" | "editor" | "viewer";
 };
 
 export type Style = { b?: boolean; i?: boolean; align?: "left" | "center" | "right"; nf?: NumberFormat };

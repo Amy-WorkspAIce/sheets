@@ -362,7 +362,7 @@ def tools(books: Workbooks) -> list[McpTool]:
             raise ToolFailed('Give a formula, like "=AVERAGE(B2:B40)".')
         engine = Workbook({s["name"]: s["cells"] for s in wb["data"]["sheets"]})
         value = engine.evaluate(formula, sheet["name"])
-        if hasattr(value, "rows"):  # a bare range: show its first cell
+        if hasattr(value, "rows"):
             value = value.rows[0][0] if value.rows and value.rows[0] else None
         shown = book.shown(value, None)
         if isinstance(value, Err):
