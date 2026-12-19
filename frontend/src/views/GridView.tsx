@@ -17,9 +17,10 @@ import {
   type Rect,
 } from "../grid";
 import { Icon, type IconName } from "../icons";
-import { ShareButton } from "../share";
+import { ShareButton } from "@amy-workspaice/suite/share";
 import { AiPanel, cfLooks, ChartDialog, ChartLayer, CfDialog, ContextMenu, FilterMenu, parseRange, rowPasses, type MenuItem } from "./GridExtras";
-import { useFeature } from "../suite/theme";
+import { useFeature } from "@amy-workspaice/suite/theme";
+import { confirmDialog, promptDialog } from "@amy-workspaice/suite/dialog";
 
 type Props = { api: Api; id: string; onError: (e: unknown) => void; go: (r: Route) => void };
 
@@ -639,14 +640,14 @@ export function GridView({ api, id, onError, go }: Props) {
     queue.current = queue.current.then(() => setSheetId(newId));
   }
 
-  function renameSheet(s: Sheet) {
-    const name = prompt("Sheet name:", s.name);
+  async function renameSheet(s: Sheet) {
+    const name = await promptDialog({ title: "Rename the sheet", label: "Sheet name", value: s.name, ok: "Rename" });
     if (name && name.trim() && name.trim() !== s.name) send([{ op: "rename_sheet", sheet: s.id, name: name.trim() }]);
   }
 
-  function deleteSheet(s: Sheet) {
+  async function deleteSheet(s: Sheet) {
     if (!wb || wb.data.sheets.length < 2) return;
-    if (!confirm(`Delete the sheet "${s.name}"? It stays in the workbook's History.`)) return;
+    if (!(await confirmDialog({ title: `Delete the sheet "${s.name}"?`, text: "It stays in the workbook's History.", ok: "Delete", danger: true }))) return;
     const other = wb.data.sheets.find((x) => x.id !== s.id)!;
     setSheetId(other.id);
     send([{ op: "delete_sheet", sheet: s.id }]);
@@ -1091,7 +1092,7 @@ export function GridView({ api, id, onError, go }: Props) {
                 setAnchor([0, 0]);
                 setFocus([0, 0]);
               }}
-              onDoubleClick={() => renameSheet(s)}
+              onDoubleClick={() => void renameSheet(s)}
               title="Double-click to rename"
             >
               {s.name}
@@ -1102,7 +1103,7 @@ export function GridView({ api, id, onError, go }: Props) {
                   aria-label={`Delete sheet ${s.name}`}
                   onClick={(e) => {
                     e.stopPropagation();
-                    deleteSheet(s);
+                    void deleteSheet(s);
                   }}
                 >
                   ×
@@ -1182,7 +1183,7 @@ function Revisions({
   }, [api, id, version, onError]);
 
   async function restore(r: Revision) {
-    if (!confirm(`Go back to version ${r.version} (${whoDid(r.author)}, ${ago(r.updated_at)})? The current version stays in History.`)) return;
+    if (!(await confirmDialog({ title: `Go back to version ${r.version}?`, text: `By ${whoDid(r.author)}, ${ago(r.updated_at)}. The current version stays in History.`, ok: "Restore" }))) return;
     try {
       onRestored(await api.restoreRevision(id, r.id));
     } catch (e) {
