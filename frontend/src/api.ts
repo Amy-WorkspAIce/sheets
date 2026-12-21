@@ -12,9 +12,7 @@ function storageGet(key: string): string {
 function storageSet(key: string, value: string): void {
   try {
     localStorage.setItem(key, value);
-  } catch {
-    // Storage unavailable (private mode); the value lives only for this session.
-  }
+  } catch {}
 }
 
 export const getApiKey = () => storageGet(`${PREFIX}apiKey`);
@@ -71,9 +69,7 @@ export class Api {
       let detail: unknown = await resp.text();
       try {
         detail = JSON.parse(detail as string).detail ?? detail;
-      } catch {
-        // plain text
-      }
+      } catch {}
       throw new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
     }
     return resp;

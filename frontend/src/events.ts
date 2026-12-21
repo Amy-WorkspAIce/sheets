@@ -31,15 +31,11 @@ export function follow(api: Api, workbook: string | null, onEvent: (e: ChangeEve
             if (data) {
               try {
                 onEvent(JSON.parse(data));
-              } catch {
-                // not an event
-              }
+              } catch {}
             }
           }
         }
-      } catch {
-        // dropped or stopped
-      }
+      } catch {}
       if (!stopped) await new Promise((r) => setTimeout(r, 3000));
     }
   }
