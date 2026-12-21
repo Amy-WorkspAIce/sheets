@@ -54,6 +54,7 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
     app.state.http = http or httpx.AsyncClient(timeout=30)
     app.state.books = Workbooks(Database(settings.data_dir / "sheets.db"), Events())
     app.state.sharing = Sharing(app.state.people, "workbook", "workbook", param="wb_id")
+    app.state.sharing.accounts = app.state.hub_accounts
     app.state.sharing.adopt(app.state.books.db.all_ids())
     app.state.books.key = app.state.api_key
     app.state.ai = AIClient(settings.ai_url, settings.ai_key, app.state.http, app="Sheets")

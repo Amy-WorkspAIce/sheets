@@ -92,8 +92,8 @@ async def list_workbooks(
 @router.post("/workbooks", status_code=201)
 async def create_workbook(request: Request, body: NewWorkbook) -> dict:
     wb = _books(request).create(body.title, author=_by(request))
-    request.app.state.sharing.claim(wb["id"], actor_of(request))
-    return _books(request).view(wb)
+    shared = request.app.state.sharing.claim_request(wb["id"], request)
+    return _books(request).view(wb) | ({"shared_with": shared} if shared else {})
 
 
 def _get(request: Request, wb_id: str) -> dict:
@@ -205,8 +205,8 @@ async def import_workbook(request: Request, file: UploadFile = File(...)) -> dic
     wb = _books(request).create(
         title, content, author=_by(request), note=f"Imported {file.filename}"
     )
-    request.app.state.sharing.claim(wb["id"], actor_of(request))
-    return _books(request).view(wb)
+    shared = request.app.state.sharing.claim_request(wb["id"], request)
+    return _books(request).view(wb) | ({"shared_with": shared} if shared else {})
 
 
 @public.get("/charts/{wb_id}/{chart_id}/{sig}.png")

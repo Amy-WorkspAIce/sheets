@@ -229,11 +229,10 @@ def tools(books: Workbooks, sharing=None) -> list[McpTool]:
         except BookError as exc:
             raise ToolFailed(str(exc)) from exc
         wb = books.create(title, data, "amy", "Created")
-        if sharing is not None:
-            sharing.claim(wb["id"], me())
-        return f'Created "{wb["title"]}" (id {wb["id"]}) with sheets: ' + ", ".join(
-            f'"{n}"' for n in names
-        )
+        shared = sharing.claim_made(wb["id"], current()) if sharing is not None else None
+        sheets = ", ".join(f'"{n}"' for n in names)
+        also = f" Shared with {shared}." if shared else ""
+        return f'Created "{wb["title"]}" (id {wb["id"]}) with sheets: {sheets}.{also}'
 
     async def write_cells(args: dict) -> str:
         wb = get(args)
