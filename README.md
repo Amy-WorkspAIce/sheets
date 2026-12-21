@@ -63,6 +63,9 @@ What a hub service account makes (a workbook, by the API or an Amy tool) is shar
 who made or approved the account in the hub, as editor, and the response says who
 (`shared_with`). Without one, the install's owner sees it, as before (AMY-183).
 
+A service account may only do what its scopes list. A grant from an Admin Dashboard too old to send scopes may do nothing:
+every request gets a 403 asking to update the Admin Dashboard (AMY-129).
+
 ## Signing in and Home (v0.5)
 
 - **Sign in with your account:** Open in the Admin Dashboard (or Home) now signs you in as
