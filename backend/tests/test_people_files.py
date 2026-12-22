@@ -50,6 +50,8 @@ def test_sign_in_and_files(hub):
         "Budget"
     ]
     assert hub.get("/api/files?q=nothing", headers=kim).json()["items"] == []
+    by_name = hub.get("/api/files?sort=name&dir=desc", headers=kim).json()
+    assert by_name["sort"] == "name" and len(by_name["items"]) == 1
     r = hub.patch(f"/api/files/{item_id}", headers=kim, json={"name": "Budget 2027"})
     assert r.status_code == 200 and r.json()["name"] == "Budget 2027"
     assert hub.patch(f"/api/files/{item_id}", headers=kim, json={"folder": "x"}).status_code == 400
