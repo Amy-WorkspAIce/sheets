@@ -535,7 +535,7 @@ def apply(data: dict, ops: list[dict]) -> dict:
                         'd mmm yyyy; put words in quotes: 0 "kg").'
                     )
                 old = sheet["styles"].get(key, {})
-                merged = {**old, **(st or {})} if st else {}
+                merged = ({**old, **st} if op.get("merge", True) else dict(st)) if st else {}
                 if st and isinstance(st.get("bd"), dict) and op.get("merge", True):
                     sides = {**(old.get("bd") or {}), **st["bd"]}
                     merged["bd"] = {k: v for k, v in sides.items() if v}
@@ -704,11 +704,84 @@ def apply(data: dict, ops: list[dict]) -> dict:
         elif kind == "delete_chart":
             sheet = find_sheet(data, op.get("sheet"))
             sheet["charts"] = [c for c in sheet["charts"] if c["id"] != op.get("id")]
+        elif kind == "set_sheet":
+            sheet = find_sheet(data, op.get("sheet"))
+            props = op.get("props") or {}
+            if not isinstance(props, dict) or set(props) - set(PROPS):
+                raise BookError(f"set_sheet sets only {', '.join(PROPS)}.")
+            clean = normalize({"sheets": [{**sheet, **copy.deepcopy(props)}]})["sheets"][0]
+            for k in props:
+                sheet[k] = clean[k]
+            _fit(sheet, sheet["rows"], sheet["cols"])
+        elif kind == "restore_sheet":
+            raw = op.get("sheet")
+            if not isinstance(raw, dict):
+                raise BookError("restore_sheet needs the sheet.")
+            if any(s["id"] == raw.get("id") for s in data["sheets"]):
+                raise BookError("That sheet is already in the workbook.")
+            if len(data["sheets"]) >= MAX_SHEETS:
+                raise BookError(f"A workbook holds at most {MAX_SHEETS} sheets.")
+            sheet = normalize({"sheets": [raw]})["sheets"][0]
+            while any(s["name"].lower() == sheet["name"].lower() for s in data["sheets"]):
+                sheet["name"] += " (2)"
+            at = max(0, min(len(data["sheets"]), int(op.get("at") or 0)))
+            data["sheets"].insert(at, sheet)
         else:
             raise BookError(f"Unknown operation {kind!r}.")
     if sum(len(s["cells"]) for s in data["sheets"]) > MAX_CELLS:
         raise BookError(f"A workbook holds at most {MAX_CELLS:,} filled cells.")
     return data
+
+
+PROPS = ("rows", "cols", "widths", "merges", "freeze", "filter", "cf", "validation", "charts")
+RESHAPING = {"insert_rows", "delete_rows", "insert_cols", "delete_cols", "sort", "merge",
+             "delete_sheet", "restore_sheet", "set_sheet"}  # fmt: skip
+
+
+def reshapes(ops: list[dict]) -> bool:
+    """Whether the operations move cells to other addresses or drop them, so an editor's undo
+    steps recorded before them no longer point at the right cells."""
+    return any(op.get("op") in RESHAPING for op in ops)
+
+
+def undo_ops(before: dict, after: dict, ops: list[dict] | None = None) -> list[dict]:
+    """Operations that take ``after`` back to ``before``. Inserting rows or columns is undone
+    by deleting them again; anything else by putting back exactly the parts that changed, so
+    edits elsewhere in the workbook are kept."""
+    if ops and len(ops) == 1 and ops[0].get("op") in ("insert_rows", "insert_cols"):
+        op = ops[0]
+        return [{"op": "delete_" + op["op"][7:], "sheet": op["sheet"], "at": op.get("at") or 0,
+                 "count": op.get("count") or 1}]  # fmt: skip
+    before, after = ensure(copy.deepcopy(before)), ensure(after)
+    was = {s["id"]: s for s in before["sheets"]}
+    now = {s["id"]: s for s in after["sheets"]}
+    out: list[dict] = []
+    for i, s in enumerate(before["sheets"]):
+        if s["id"] not in now:
+            out.append({"op": "restore_sheet", "sheet": s, "at": i})
+    for s in before["sheets"]:
+        cur = now.get(s["id"])
+        if cur is None:
+            continue
+        if cur["name"] != s["name"]:
+            out.append({"op": "rename_sheet", "sheet": s["id"], "name": s["name"]})
+        props = {k: s.get(k) for k in PROPS if s.get(k) != cur.get(k)}
+        if props:
+            out.append({"op": "set_sheet", "sheet": s["id"], "props": props})
+        for part, kind, extra in (("cells", "set", {"check": False}),
+                                  ("styles", "style", {"merge": False})):  # fmt: skip
+            old, new = s[part], cur[part]
+            diff = {k: v for k, v in old.items() if new.get(k) != v}
+            diff.update({k: None for k in new if k not in old})
+            if diff:
+                out.append({"op": kind, "sheet": s["id"], "cells": diff, **extra})
+    for s in after["sheets"]:
+        if s["id"] not in was:
+            out.append({"op": "delete_sheet", "sheet": s["id"]})
+    order = [s["id"] for s in before["sheets"]]
+    if [i for i in (s["id"] for s in after["sheets"]) if i in was] != order:
+        out += [{"op": "move_sheet", "sheet": sid, "to": i} for i, sid in enumerate(order)]
+    return out
 
 
 def values(data: dict) -> dict[str, dict[str, object]]:

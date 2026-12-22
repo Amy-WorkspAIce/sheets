@@ -1,6 +1,7 @@
 """Workbook operations shared by the web API and Amy's tools: storage plus change events."""
 
 import asyncio
+import time
 from collections import defaultdict
 
 from app import book, calc, sheetcharts
@@ -15,8 +16,8 @@ class Events:
     def __init__(self):
         self.queues: dict[str, set[asyncio.Queue]] = defaultdict(set)
 
-    def publish(self, wb_id: str, event: dict) -> None:
-        for channel in (wb_id, ALL):
+    def publish(self, wb_id: str, event: dict, everyone: bool = True) -> None:
+        for channel in (wb_id, ALL) if everyone else (wb_id,):
             for q in list(self.queues.get(channel, ())):
                 if not q.full():
                     q.put_nowait({"workbook": wb_id, **event})
@@ -32,12 +33,52 @@ class Events:
             self.queues.pop(channel, None)
 
 
+class Presence:
+    """Who has a workbook open and where their selection is, so editors can show each other's
+    cursors. Kept in memory only; an entry goes away when its tab says so or stops checking in."""
+
+    TTL = 45
+
+    def __init__(self, events: Events):
+        self.events = events
+        self.open: dict[str, dict[str, dict]] = defaultdict(dict)
+
+    def _fresh(self, wb_id: str) -> dict[str, dict]:
+        now = time.monotonic()
+        here = self.open.get(wb_id, {})
+        for client in [c for c, p in here.items() if now - p["seen"] > self.TTL]:
+            here.pop(client)
+            self.events.publish(wb_id, {"type": "presence", "client": client, "gone": True}, False)
+        if not here:
+            self.open.pop(wb_id, None)
+        return here
+
+    def update(self, wb_id: str, client: str, name: str, spot: dict | None) -> None:
+        """``spot`` is {"sheet", "range", "editing"}; None when the tab closes."""
+        here = self._fresh(wb_id)
+        if spot is None:
+            if here.pop(client, None) is not None:
+                self.events.publish(wb_id, {"type": "presence", "client": client, "gone": True},
+                                    False)  # fmt: skip
+            return
+        entry = {"client": client, "name": name, **spot}
+        old = here.get(client)
+        self.open[wb_id][client] = {**entry, "seen": time.monotonic()}
+        if old is None or any(old.get(k) != v for k, v in entry.items()):
+            self.events.publish(wb_id, {"type": "presence", **entry}, False)
+
+    def here(self, wb_id: str) -> list[dict]:
+        return [{k: v for k, v in p.items() if k != "seen"} for p in self._fresh(wb_id).values()]
+
+
 class Workbooks:
     def __init__(self, db: Database, events: Events):
         self.db = db
         self.events = events
 
-    def _changed(self, wb: dict, kind: str = "changed", client: str | None = None) -> None:
+    def _changed(
+        self, wb: dict, kind: str = "changed", client: str | None = None, reshaped: bool = False
+    ) -> None:
         self.events.publish(
             wb["id"],
             {
@@ -45,6 +86,7 @@ class Workbooks:
                 "version": wb.get("version"),
                 "by": wb.get("updated_by", "you"),
                 "client": client,
+                "reshaped": reshaped,
             },  # fmt: skip
         )
 
@@ -134,14 +176,14 @@ class Workbooks:
 
         wb = self.db.update(wb_id, change, author, note, new_revision)
         changed = calc.advance(wb_id, seen["before"]["version"], wb)
-        self._changed(wb, client=client)
+        self._changed(wb, client=client, reshaped=book.reshapes(ops))
         return wb, seen["before"], changed
 
     def replace(self, wb_id: str, data: dict, title: str, author: str, note: str) -> dict:
         """Swap in whole workbook data (restores)."""
         data = book.normalize(data)
         wb = self.db.update(wb_id, lambda _wb: (title, data, book.text(data)), author, note, True)
-        self._changed(wb)
+        self._changed(wb, reshaped=True)
         return wb
 
     def trash(self, wb_id: str) -> bool:

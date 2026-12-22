@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Route } from "../App";
-import { ago, applyDelta, whoDid, type Api, type Chart, type Criterion, type NumberFormat, type Op, type Revision, type Sheet, type Style, type ValidationRule, type Value, type Workbook } from "../api";
+import { ago, applyDelta, whoDid, type Api, type Chart, type Criterion, type NumberFormat, type Op, type Peer, type Revision, type Sheet, type Style, type ValidationRule, type Value, type Workbook } from "../api";
 import { follow } from "../events";
 import {
   addr,
@@ -51,14 +51,28 @@ const HEAD_W = 52;
 const DEFAULT_W = 100;
 const OVERSCAN = 8;
 const CLIENT = Math.random().toString(36).slice(2, 10);
+const LONG_PRESS = 500;
+/** Other people's cursors; each always shows its person's name, so color only tells them apart. */
+const PEER_COLORS = ["#e8a33d", "#a78bfa", "#4fb477", "#f472b6", "#60a5fa", "#2dd4bf"];
+
+function peerColor(client: string) {
+  let h = 0;
+  for (const ch of client) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return PEER_COLORS[h % PEER_COLORS.length];
+}
+
+function peerName(p: Peer) {
+  return p.name === "you" ? "Another tab" : whoDid(p.name);
+}
 
 type Pos = [number, number];
 type Editing = { r: number; c: number; text: string; from: "cell" | "bar" };
-type Change = { forward: Op[]; backward: Op[] };
+/** One undo step. ``backward`` is null while the server is still working it out. */
+type Change = { forward: Op[]; backward: Op[] | null; server?: boolean };
+type Replay = { change: Change; dir: "undo" | "redo" };
 type Clip = { text: string; rows: string[][]; origin: Pos };
 type Menu = { x: number; y: number; items: MenuItem[] };
 type FilterOpen = { x: number; y: number; letter: string };
-const STRUCTURAL = new Set(["insert_rows", "delete_rows", "insert_cols", "delete_cols", "sort", "merge", "unmerge"]);
 
 const FORMATS: [NumberFormat, string][] = [
   ["general", "Automatic"],
@@ -85,6 +99,11 @@ function applyLocal(sheets: Sheet[], ops: Op[]): Sheet[] {
       }
     } else if (op.op === "style") {
       for (const [a, st] of Object.entries(op.cells)) {
+        if (op.merge === false) {
+          if (st && Object.keys(st).length) s.styles[a] = st;
+          else delete s.styles[a];
+          continue;
+        }
         if (!st) {
           delete s.styles[a];
           continue;
@@ -137,6 +156,10 @@ export function GridView({ api, id, onError, go }: Props) {
   const [colorOpen, setColorOpen] = useState<{ x: number; y: number; key: "bg" | "color" } | null>(null);
   const [pick, setPick] = useState<{ x: number; y: number; r: number; c: number } | null>(null);
   const [aiOpen, setAiOpen] = useState(false);
+  const [peers, setPeers] = useState<Record<string, Peer>>({});
+  const barInput = useRef<HTMLInputElement>(null);
+  const pointer = useRef<{ type: string; from: Pos | null }>({ type: "mouse", from: null });
+  const press = useRef<{ t: number; x: number; y: number; fired: boolean } | null>(null);
 
   const scroller = useRef<HTMLDivElement>(null);
   const gridEl = useRef<HTMLDivElement>(null);
@@ -175,9 +198,24 @@ export function GridView({ api, id, onError, go }: Props) {
     () =>
       follow(api, id, (e) => {
         if (e.client === CLIENT) return;
+        if (e.type === "presence") {
+          const c = e.client ?? "";
+          setPeers((ps) => {
+            const next = { ...ps };
+            if (e.gone) delete next[c];
+            else next[c] = { client: c, name: e.name ?? "", sheet: e.sheet ?? null, range: e.range ?? null, editing: !!e.editing };
+            return next;
+          });
+          return;
+        }
         if (e.type === "deleted") {
           setNotice("This workbook was moved to the trash.");
           return;
+        }
+        if (e.reshaped && (history.current.undo.length || history.current.redo.length)) {
+          history.current = { undo: [], redo: [] };
+          setNotice(`Undo starts again from here: ${whoDid(e.by ?? "")} moved cells around (rows, columns, a sort or a restore).`);
+          setTimeout(() => setNotice(""), 8000);
         }
         const reload = () => {
           if (pending.current || editingRef.current) return void setTimeout(reload, 500);
@@ -192,29 +230,33 @@ export function GridView({ api, id, onError, go }: Props) {
     [api, id, load],
   );
 
-  /** Send operations (after showing them locally), in order. */
+  /**
+   * Send operations (after showing them locally), in order. Every edit can be undone: cell and
+   * style changes record their own way back (``record``); anything else (rows, sorting, sheets,
+   * merges, rules) asks the server for the operations that undo it.
+   */
   const send = useCallback(
-    (ops: Op[], extra: { title?: string } = {}, record: Op[] | null = null) => {
+    (ops: Op[], extra: { title?: string } = {}, record: Op[] | null = null, replay: Replay | null = null) => {
       if (!ops.length && !extra.title) return;
       if (viewOnly.current) {
         setNotice("You can only view this workbook. Ask its owner (Share shows who) if you need to change it.");
         return;
       }
-      if (ops.some((o) => STRUCTURAL.has(o.op))) {
-        history.current = { undo: [], redo: [] };
-        record = null;
-      }
-      if (record) {
-        history.current.undo.push({ forward: ops, backward: record });
+      let entry: Change | null = null;
+      if (!replay && (record || ops.some((o) => o.op !== "grow"))) {
+        entry = record ? { forward: ops, backward: record } : { forward: ops, backward: null, server: true };
+        history.current.undo.push(entry);
         history.current.undo.splice(0, history.current.undo.length - 200);
         history.current.redo = [];
       }
+      const target = entry?.server ? entry : replay?.dir === "redo" && replay.change.server ? replay.change : null;
       setWb((w) => (w ? { ...w, data: { sheets: applyLocal(w.data.sheets, ops) } } : w));
       pending.current++;
       setStatus("saving");
       queue.current = queue.current.then(async () => {
         try {
-          const res = await api.editDelta(id, ops, { ...extra, client: CLIENT });
+          const res = await api.editDelta(id, ops, { ...extra, client: CLIENT, undo: !!target });
+          if (target) target.backward = res.undo ?? [];
           pending.current--;
           let stale = false;
           setWb((w) => {
@@ -229,6 +271,11 @@ export function GridView({ api, id, onError, go }: Props) {
           if (!pending.current) setStatus("saved");
         } catch (e) {
           pending.current--;
+          if (target) {
+            const h = history.current;
+            h.undo = h.undo.filter((c) => c !== target);
+            h.redo = h.redo.filter((c) => c !== target);
+          }
           setStatus("error");
           onError(e);
           void load(true);
@@ -255,7 +302,7 @@ export function GridView({ api, id, onError, go }: Props) {
       after[a] = now;
     }
     if (!Object.keys(after).length) return;
-    send([{ op: "set", sheet: sheet.id, cells: after }], {}, [{ op: "set", sheet: sheet.id, cells: before }]);
+    send([{ op: "set", sheet: sheet.id, cells: after }], {}, [{ op: "set", sheet: sheet.id, cells: before, check: false }]);
   }
 
   function setStyles(style: Style) {
@@ -307,10 +354,20 @@ export function GridView({ api, id, onError, go }: Props) {
 
   function undoRedo(which: "undo" | "redo") {
     const h = history.current;
-    const change = (which === "undo" ? h.undo : h.redo).pop();
+    const list = which === "undo" ? h.undo : h.redo;
+    const change = list[list.length - 1];
     if (!change) return;
+    if (which === "undo" && change.backward === null) {
+      queue.current = queue.current.then(() => undoRedo(which));
+      return;
+    }
+    list.pop();
     (which === "undo" ? h.redo : h.undo).push(change);
-    send(which === "undo" ? change.backward : change.forward);
+    if (which === "undo") send(change.backward!, {}, null, { change, dir: "undo" });
+    else {
+      if (change.server) change.backward = null;
+      send(change.forward, {}, null, { change, dir: "redo" });
+    }
   }
 
   function startEdit(text?: string, from: "cell" | "bar" = "cell") {
@@ -629,6 +686,76 @@ export function GridView({ api, id, onError, go }: Props) {
     if (sheet) send([{ op: "update_chart", sheet: sheet.id, id, chart }]);
   }
 
+  const fakeAt = (x: number, y: number) => ({ preventDefault() {}, clientX: x, clientY: y }) as unknown as React.MouseEvent;
+
+  /** Pointer handlers that note how the pointer came (touch or mouse) and open a menu on a long
+   * press, since phones have no right-click. */
+  function holdFor(open: (x: number, y: number) => void) {
+    const stop = () => {
+      const p = press.current;
+      if (p && !p.fired) {
+        clearTimeout(p.t);
+        press.current = null;
+      }
+    };
+    return {
+      onPointerDown: (e: React.PointerEvent) => {
+        pointer.current = { type: e.pointerType, from: [focus[0], focus[1]] };
+        if (e.pointerType !== "touch") return;
+        const { clientX: x, clientY: y } = e;
+        const t = window.setTimeout(() => {
+          if (!press.current) return;
+          press.current.fired = true;
+          open(x, y);
+        }, LONG_PRESS);
+        press.current = { t, x, y, fired: false };
+      },
+      onPointerMove: (e: React.PointerEvent) => {
+        const p = press.current;
+        if (p && !p.fired && Math.hypot(e.clientX - p.x, e.clientY - p.y) > 8) {
+          clearTimeout(p.t);
+          press.current = null;
+        }
+      },
+      onPointerUp: stop,
+      onPointerCancel: stop,
+    };
+  }
+
+  /** On a phone, tapping the cell that is already selected edits it in the formula bar (which
+   * stays above the on-screen keyboard and doesn't zoom the page). */
+  function tapCell(r: number, c: number) {
+    const p = pointer.current;
+    if (p.type !== "touch") return;
+    if (press.current?.fired) {
+      press.current = null;
+      return;
+    }
+    const m = merges.covered.get(addr(r, c));
+    const [fr, fc] = m ? [m.top, m.left] : [r, c];
+    if (p.from && p.from[0] === fr && p.from[1] === fc && !viewOnly.current) barInput.current?.focus();
+  }
+
+  /** The handle at the selection's corner: drag it to select a range by touch. */
+  function dragHandle(e: React.PointerEvent) {
+    e.stopPropagation();
+    e.preventDefault();
+    const el = e.currentTarget as HTMLElement;
+    el.setPointerCapture(e.pointerId);
+    const move = (ev: PointerEvent) => {
+      const g = gridEl.current?.getBoundingClientRect();
+      if (g) setFocus(cellAt(ev.clientX - g.left, ev.clientY - g.top));
+    };
+    const up = () => {
+      el.removeEventListener("pointermove", move);
+      el.removeEventListener("pointerup", up);
+      el.removeEventListener("pointercancel", up);
+    };
+    el.addEventListener("pointermove", move);
+    el.addEventListener("pointerup", up);
+    el.addEventListener("pointercancel", up);
+  }
+
   function cellMenu(e: React.MouseEvent, r: number, c: number) {
     e.preventDefault();
     if (!sheet) return;
@@ -830,6 +957,48 @@ export function GridView({ api, id, onError, go }: Props) {
     return out;
   }, [sheet, values, itemsOf]);
 
+  useEffect(() => {
+    const fetchPeers = () =>
+      api.presence(id).then((list) => setPeers(Object.fromEntries(list.filter((p) => p.client !== CLIENT).map((p) => [p.client, p]))), () => {});
+    void fetchPeers();
+    const t = setInterval(fetchPeers, 30000);
+    const bye = () => void api.sayWhere(id, { client: CLIENT, gone: true }).catch(() => {});
+    addEventListener("pagehide", bye);
+    return () => {
+      clearInterval(t);
+      removeEventListener("pagehide", bye);
+      bye();
+    };
+  }, [api, id]);
+
+  const spot = sheet ? `${sheet.id}|${rectName(sel)}|${editing ? 1 : 0}` : "";
+  useEffect(() => {
+    if (!spot) return;
+    const [sh, range, ed] = spot.split("|");
+    const say = () => void api.sayWhere(id, { client: CLIENT, sheet: sh, range, editing: ed === "1" }).catch(() => {});
+    const t = setTimeout(say, 250);
+    const beat = setInterval(say, 20000);
+    return () => {
+      clearTimeout(t);
+      clearInterval(beat);
+    };
+  }, [api, id, spot]);
+
+  useEffect(() => {
+    const vv = window.visualViewport;
+    if (!editing || !vv) return;
+    const keep = () => {
+      const el = gridEl.current?.querySelector<HTMLElement>(".grid-cell.focus");
+      const box = scroller.current;
+      if (!el || !box) return;
+      const over = el.getBoundingClientRect().bottom - (vv.offsetTop + vv.height) + 8;
+      if (over > 0) box.scrollTop += over;
+    };
+    keep();
+    vv.addEventListener("resize", keep);
+    return () => vv.removeEventListener("resize", keep);
+  }, [editing]);
+
   if (!wb || !sheet) return <div className="page muted">Loading…</div>;
 
   const body = order.length - frozenRows;
@@ -840,12 +1009,28 @@ export function GridView({ api, id, onError, go }: Props) {
   const barText = editing ? editing.text : rawAt(focus[0], focus[1]);
   const totalW = colStarts[colStarts.length - 1] ?? HEAD_W;
   const filterTop = filterRect?.top;
+  const peersHere = Object.values(peers).filter((p) => p.sheet === sheet.id && p.range);
+  const peopleHere = [...new Map(Object.values(peers).map((p) => [p.name, p])).values()];
+  const shownRows = new Set([...order.slice(0, frozenRows), ...order.slice(frozenRows + first, frozenRows + last + 1)]);
+  /** Merged areas whose first row isn't drawn (scrolled away or filtered out) are drawn from
+   * their first row that is, so they don't vanish while part of them is on screen. */
+  const stand = new Map<string, Rect>();
+  for (const m of merges.anchors.values()) {
+    if (shownRows.has(m.top)) continue;
+    for (let r = m.top + 1; r <= m.bottom; r++) {
+      if (shownRows.has(r)) {
+        stand.set(addr(r, m.left), m);
+        break;
+      }
+    }
+  }
 
   const renderRow = (r: number, stickTop?: number) => (
     <div key={r} className={`grid-row ${stickTop !== undefined ? "frozen-row" : ""}`} style={{ height: ROW_H, ...(stickTop !== undefined ? { position: "sticky", top: stickTop, zIndex: 3 } : {}) }}>
       <div
         className={`grid-rowhead ${r >= sel.top && r <= sel.bottom ? "on" : ""}`}
         style={{ width: HEAD_W }}
+        {...holdFor((x, y) => rowMenu(fakeAt(x, y), r))}
         onContextMenu={(e) => rowMenu(e, r)}
         onMouseDown={(e) => {
           if (e.button !== 0) return;
@@ -862,13 +1047,16 @@ export function GridView({ api, id, onError, go }: Props) {
       </div>
       {cols.map((c) => {
         const a = addr(r, c);
-        const v = values[a];
-        const st = sheet.styles[a];
-        const look = looks[a];
-        const inSel = r >= sel.top && r <= sel.bottom && c >= sel.left && c <= sel.right;
-        const isFocus = r === focus[0] && c === focus[1];
-        const isEditing = editing?.from === "cell" && editing.r === r && editing.c === c;
-        const merged = merges.anchors.get(a);
+        const standIn = stand.get(a);
+        const [sr, sc] = standIn ? [standIn.top, standIn.left] : [r, c];
+        const src = standIn ? addr(sr, sc) : a;
+        const v = values[src];
+        const st = sheet.styles[src];
+        const look = looks[src];
+        const inSel = sr >= sel.top && sr <= sel.bottom && sc >= sel.left && sc <= sel.right;
+        const isFocus = sr === focus[0] && sc === focus[1];
+        const isEditing = editing?.from === "cell" && editing.r === sr && editing.c === sc;
+        const merged = merges.anchors.get(a) ?? standIn;
         const covered = merges.covered.has(a);
         const frozen = c < frozenCols;
         const filterHead = filterRect && r === filterTop && c >= filterRect.left && c <= filterRect.right;
@@ -881,9 +1069,9 @@ export function GridView({ api, id, onError, go }: Props) {
           background: fill ? (inSel ? `color-mix(in srgb, var(--cyan) 22%, ${fill})` : fill) : undefined,
           color: look?.color ?? st?.color ?? (fill ? inkOn(fill) : undefined),
         };
-        const lines = borderCss(st);
-        const wrong = invalid.get(a);
-        const listRule = isFocus && !isEditing && !viewOnly.current ? ruleAt(sheet, r, c) : null;
+        const lines = standIn ? null : borderCss(st);
+        const wrong = standIn ? undefined : invalid.get(a);
+        const listRule = isFocus && !isEditing && !viewOnly.current ? ruleAt(sheet, sr, sc) : null;
         const content = isEditing ? (
           <input
             ref={cellInput}
@@ -905,9 +1093,11 @@ export function GridView({ api, id, onError, go }: Props) {
               ...(merged ? {} : cellStyle),
               ...(frozen ? { position: "sticky", left: colStarts[c], zIndex: merged ? 3 : 2 } : merged ? { zIndex: 1 } : {}),
             }}
+            {...holdFor((x, y) => cellMenu(fakeAt(x, y), r, c))}
             onMouseDown={(e) => onCellDown(e, r, c)}
             onMouseEnter={() => selecting.current && setFocus([r, c])}
-            onDoubleClick={() => startEdit()}
+            onClick={() => tapCell(r, c)}
+            onDoubleClick={() => pointer.current.type !== "touch" && startEdit()}
             onContextMenu={(e) => cellMenu(e, r, c)}
             title={isError(v) ? errorHelp(String(v)) : wrong}
           >
@@ -920,7 +1110,7 @@ export function GridView({ api, id, onError, go }: Props) {
                 onMouseDown={(e) => e.stopPropagation()}
                 onClick={(e) => {
                   const b = (e.currentTarget.parentElement as HTMLElement).getBoundingClientRect();
-                  setPick({ x: b.left, y: b.bottom + 2, r, c });
+                  setPick({ x: b.left, y: b.bottom + 2, r: sr, c: sc });
                 }}
               >
                 <Icon name="chevronDown" size={12} />
@@ -929,7 +1119,7 @@ export function GridView({ api, id, onError, go }: Props) {
             {merged ? (
               <div
                 className={`merge-box ${inSel ? "sel" : ""} ${isFocus ? "focus" : ""}`}
-                style={{ ...cellStyle, width: colStarts[merged.right + 1] - colStarts[merged.left], height: rowTop(merged.bottom) + ROW_H - rowTop(merged.top) }}
+                style={{ ...cellStyle, top: standIn ? rowTop(merged.top) - rowTop(r) : 0, width: colStarts[merged.right + 1] - colStarts[merged.left], height: rowTop(merged.bottom) + ROW_H - rowTop(merged.top) }}
               >
                 {content}
               </div>
@@ -994,6 +1184,30 @@ export function GridView({ api, id, onError, go }: Props) {
           {status === "saving" ? "Saving…" : status === "error" ? "Not saved" : `Saved · ${whoDid(wb.updated_by)} ${ago(wb.updated_at)}`}
         </span>
         <span className="head-actions">
+          {peopleHere.length > 0 && (
+            <span className="peers" aria-label="Also here">
+              {peopleHere.map((p) => (
+                <button
+                  key={p.client}
+                  type="button"
+                  className="peer-chip"
+                  title={`${peerName(p)}${p.editing ? " is typing" : ""}${p.range ? ` at ${p.range}` : ""}. Go there`}
+                  onClick={() => {
+                    const rg = p.range ? parseRange(p.range) : null;
+                    if (p.sheet && wb.data.sheets.some((s) => s.id === p.sheet)) setSheetId(p.sheet);
+                    if (rg) {
+                      setAnchor([rg.top, rg.left]);
+                      setFocus([rg.top, rg.left]);
+                      setTimeout(() => reveal(rg.top, rg.left), 0);
+                    }
+                  }}
+                >
+                  <span className="peer-dot" style={{ background: peerColor(p.client) }} />
+                  {peerName(p)}
+                </button>
+              ))}
+            </span>
+          )}
           {wb.role === "viewer" && <span className="chip-view">View only</span>}
           {accounts && <ShareButton api={api} id={id} noun="workbook" appName="Sheets" onError={onError} onRole={(role) => setWb((w) => (w ? { ...w, role: role as Workbook["role"] } : w))} />}
           <ExportMenu api={api} id={id} sheet={sheet.name} onError={onError} />
@@ -1101,6 +1315,7 @@ export function GridView({ api, id, onError, go }: Props) {
         <span className="cell-name">{rectName(sel)}</span>
         <span className="fx">fx</span>
         <input
+          ref={barInput}
           aria-label="Cell contents"
           value={barText}
           onFocus={() => !editing && startEdit(undefined, "bar")}
@@ -1108,6 +1323,19 @@ export function GridView({ api, id, onError, go }: Props) {
           onKeyDown={onEditKey}
           onBlur={() => editingRef.current?.from === "bar" && commit(null)}
         />
+        <button
+          type="button"
+          className="link bar-more"
+          aria-label="Cell actions"
+          title="Insert, delete, sort, merge, freeze…"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={(e) => {
+            const b = e.currentTarget.getBoundingClientRect();
+            cellMenu(fakeAt(b.left, b.bottom + 4), focus[0], focus[1]);
+          }}
+        >
+          <Icon name="more" />
+        </button>
       </div>
 
       <div className="editor-body">
@@ -1135,6 +1363,7 @@ export function GridView({ api, id, onError, go }: Props) {
                   key={c}
                   className={`grid-colhead ${c >= sel.left && c <= sel.right ? "on" : ""}`}
                   style={{ width: widthOf(c), ...(c < frozenCols ? { position: "sticky", left: colStarts[c], zIndex: 5 } : {}) }}
+                  {...holdFor((x, y) => colMenu(fakeAt(x, y), c))}
                   onContextMenu={(e) => colMenu(e, c)}
                   onMouseDown={(e) => {
                     if (e.button !== 0) return;
@@ -1172,6 +1401,33 @@ export function GridView({ api, id, onError, go }: Props) {
               onUpdate={updateChart}
               onDelete={(cid) => send([{ op: "delete_chart", sheet: sheet.id, id: cid }])}
             />
+            {peersHere.map((p) => {
+              const rg = parseRange(p.range ?? "");
+              if (!rg) return null;
+              const color = peerColor(p.client);
+              const top = rowTop(rg.top);
+              const left = colStarts[rg.left] ?? HEAD_W;
+              return (
+                <div
+                  key={p.client}
+                  className={`peer-box ${p.editing ? "editing" : ""} ${posOf(rg.top) < 1 ? "tag-below" : ""}`}
+                  style={{ top, left, width: (colStarts[Math.min(rg.right + 1, colStarts.length - 1)] ?? totalW) - left, height: rowTop(rg.bottom) + ROW_H - top, borderColor: color }}
+                >
+                  <span className="peer-tag" style={{ background: color, color: inkOn(color) }}>
+                    {peerName(p)}
+                    {p.editing ? " · typing" : ""}
+                  </span>
+                </div>
+              );
+            })}
+            {!viewOnly.current && (
+              <span
+                className="sel-handle"
+                aria-hidden="true"
+                style={{ left: (colStarts[Math.min(sel.right + 1, colStarts.length - 1)] ?? totalW) - 8, top: rowTop(sel.bottom) + ROW_H - 8 }}
+                onPointerDown={dragHandle}
+              />
+            )}
           </div>
         </div>
         {aiOpen && aiOn && (
@@ -1186,10 +1442,10 @@ export function GridView({ api, id, onError, go }: Props) {
             onError={onError}
           />
         )}
-        {panel && <Revisions api={api} id={id} version={wb.version} onRestored={(w) => (setWb(w), setTitle(w.title))} onClose={() => setPanel(false)} onError={onError} />}
+        {panel && <Revisions api={api} id={id} version={wb.version} onRestored={(w) => ((history.current = { undo: [], redo: [] }), setWb(w), setTitle(w.title))} onClose={() => setPanel(false)} onError={onError} />}
       </div>
 
-      {menu && <ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={() => setMenu(null)} />}
+      {menu && <ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={() => (setMenu(null), gridEl.current?.focus())} />}
       {filterOpen && filterRect && (
         <FilterMenu
           x={filterOpen.x}
@@ -1201,7 +1457,7 @@ export function GridView({ api, id, onError, go }: Props) {
           onApply={(c) => setCriterion(filterOpen.letter, c)}
           onSort={(desc) => send([{ op: "sort", sheet: sheet.id, range: sheet.filter!.range, header: true, by: [{ col: filterOpen.letter, desc }] }])}
           onRemove={() => send([{ op: "clear_filter", sheet: sheet.id }])}
-          onClose={() => setFilterOpen(null)}
+          onClose={() => (setFilterOpen(null), gridEl.current?.focus())}
         />
       )}
       {dialog === "cf" && (
@@ -1210,7 +1466,7 @@ export function GridView({ api, id, onError, go }: Props) {
           selection={rectName(sel)}
           onAdd={(rule) => send([{ op: "add_cf", sheet: sheet.id, rule }])}
           onDelete={(rid) => send([{ op: "delete_cf", sheet: sheet.id, id: rid }])}
-          onClose={() => setDialog(null)}
+          onClose={() => (setDialog(null), gridEl.current?.focus())}
         />
       )}
       {dialog === "dv" && (
@@ -1220,7 +1476,7 @@ export function GridView({ api, id, onError, go }: Props) {
           describe={(rule) => describeRule(rule, itemsOf(rule))}
           onAdd={(rule) => send([{ op: "add_validation", sheet: sheet.id, rule }])}
           onDelete={(rid) => send([{ op: "delete_validation", sheet: sheet.id, id: rid }])}
-          onClose={() => setDialog(null)}
+          onClose={() => (setDialog(null), gridEl.current?.focus())}
         />
       )}
       {colorOpen && (
@@ -1229,7 +1485,7 @@ export function GridView({ api, id, onError, go }: Props) {
           y={colorOpen.y}
           label={colorOpen.key === "bg" ? "Fill color" : "Text color"}
           onPick={(c) => setStyles({ [colorOpen.key]: c })}
-          onClose={() => setColorOpen(null)}
+          onClose={() => (setColorOpen(null), gridEl.current?.focus())}
         />
       )}
       {pick &&
@@ -1251,7 +1507,7 @@ export function GridView({ api, id, onError, go }: Props) {
         <ChartDialog
           range={rectName(sel.bottom > sel.top || sel.right > sel.left ? sel : (usedRect() ?? sel))}
           onCreate={(chart) => send([{ op: "add_chart", sheet: sheet.id, chart: { ...chart, id: Math.random().toString(36).slice(2, 10) } }])}
-          onClose={() => setDialog(null)}
+          onClose={() => (setDialog(null), gridEl.current?.focus())}
         />
       )}
       <footer className="sheet-bar">

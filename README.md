@@ -58,6 +58,25 @@ calculates with your workbooks. Every change, yours or Amy's, is kept in the wor
   `delete_chart` and `delete_workbook`
   (asks first).
 
+## Undo for everything, live cursors and phones (v0.12)
+
+- **Undo covers every edit** (AMY-32): inserting and deleting rows or columns, sorting, merging,
+  sheets (add, rename, move, delete), freeze, filters, rules, validation, charts and column
+  widths, not only typing and formatting. Before, any of the first few cleared Undo. The server
+  works out how to undo each edit (`undo: true` on an edit returns the operations), so undoing
+  puts back exactly what changed and keeps other people's edits elsewhere. If someone else
+  inserts, deletes or sorts while you work, your Undo starts again from there, and the grid says so.
+- **Live cursors** (AMY-36): everyone with the workbook open sees each other's selection as a
+  colored outline with the person's name ("typing" while they edit). The people here are listed
+  next to Share; click one to jump to where they are.
+- **Merged cells stay put** (AMY-31): a merged area no longer disappears when its top row scrolls
+  out of view (or is hidden by a filter).
+- **Phones** (AMY-86): tap a cell to select it and tap it again to edit (in the formula bar,
+  which stays above the keyboard and doesn't zoom the page); drag the round handle at the
+  selection's corner to select a range; a long press on a cell, row or column opens its menu
+  (insert, delete, sort, merge, freeze), and so does the ⋯ button in the formula bar. The toolbar
+  is one row you can swipe.
+
 ## Sharing, phones and customizing (v0.6)
 
 - **Your own workbooks:** a new workbook belongs to whoever made it. **Share** (next to Export)
@@ -124,7 +143,7 @@ All under `/api`, with `Authorization: Bearer <key>`:
 |---|---|---|
 | GET/POST | `/api/workbooks` | List (`?q=` searches, `?trash=true`) or create (`{title}`). |
 | GET | `/api/workbooks/{id}` | The workbook (`data`: sheets with typed cells, styles, widths) and every cell's computed `values`. |
-| PATCH | `/api/workbooks/{id}` | `{ops: [...], title?}`: `set`, `style`, `width`, `grow`, `add_sheet`, `rename_sheet`, `delete_sheet`, `move_sheet`, `insert_rows`, `delete_rows`, `insert_cols`, `delete_cols`, `sort`, `set_filter`, `clear_filter`, `freeze`, `merge`, `unmerge`, `add_cf`, `delete_cf`, `clear_cf`, `add_validation`, `delete_validation`, `clear_validation`, `add_chart`, `update_chart`, `delete_chart` (see `app/book.py`). Returns the workbook with values; with `delta: true`, only what changed (see `applyDelta` in `frontend/src/api.ts`). |
+| PATCH | `/api/workbooks/{id}` | `{ops: [...], title?}`: `set`, `style`, `width`, `grow`, `add_sheet`, `rename_sheet`, `delete_sheet`, `move_sheet`, `insert_rows`, `delete_rows`, `insert_cols`, `delete_cols`, `sort`, `set_filter`, `clear_filter`, `freeze`, `merge`, `unmerge`, `add_cf`, `delete_cf`, `clear_cf`, `add_validation`, `delete_validation`, `clear_validation`, `add_chart`, `update_chart`, `delete_chart`, `set_sheet` (a sheet's settings), `restore_sheet` (put a deleted sheet back) (see `app/book.py`). Returns the workbook with values; with `delta: true`, only what changed (see `applyDelta` in `frontend/src/api.ts`); with `undo: true`, also `undo`: the operations that take it back. |
 | DELETE | `/api/workbooks/{id}` | Move to trash (`?forever=true` from the trash). |
 | POST | `/api/workbooks/{id}/restore` | Take it out of the trash. |
 | GET | `/api/workbooks/{id}/revisions[/{rev}]` | History; one version with its values. |
@@ -135,7 +154,8 @@ All under `/api`, with `Authorization: Bearer <key>`:
 | GET/PUT | `/api/settings` | `{ai_model}`: the model the grid's AI uses (null: the first available). |
 | GET | `/api/ai/models` | Chat models on the AI Platform. |
 | POST | `/api/ai/ask`, `/api/ai/explain`, `/api/ai/fill` | `{workbook, sheet?, range?, cell?, question?, instruction?}`: an answer, a formula explained, or `{cells}` suggested for a one-column range (not written). |
-| GET | `/api/events[?workbook=id]` | Server-sent events: `{type, workbook, version, by, client}`. |
+| GET/POST | `/api/workbooks/{id}/presence` | Who else has it open and their selection; an open grid posts `{client, sheet, range, editing}` (at least every 45 s) or `{client, gone: true}`. |
+| GET | `/api/events[?workbook=id]` | Server-sent events: `{type, workbook, version, by, client, reshaped}`; for one workbook also `presence` events. |
 | POST | `/mcp` | MCP (Streamable HTTP, JSON responses). |
 
 ## Develop

@@ -88,8 +88,13 @@ export class Api {
   edit = (id: string, ops: Op[], extra: { title?: string; client?: string } = {}) =>
     this.request<Workbook>(`/api/workbooks/${id}`, { method: "PATCH", body: JSON.stringify({ ops, ...extra }) });
   /** An edit answered with only what changed (see applyDelta). */
-  editDelta = (id: string, ops: Op[], extra: { title?: string; client?: string } = {}) =>
+  editDelta = (id: string, ops: Op[], extra: { title?: string; client?: string; undo?: boolean } = {}) =>
     this.request<Delta>(`/api/workbooks/${id}`, { method: "PATCH", body: JSON.stringify({ ops, ...extra, delta: true }) });
+  /** Who else has the workbook open, and where their selection is. */
+  presence = (id: string) => this.request<Peer[]>(`/api/workbooks/${id}/presence`);
+  /** Say where this tab's selection is; ``gone`` when it closes (sent even as the page unloads). */
+  sayWhere = (id: string, spot: { client: string; sheet?: string; range?: string; editing?: boolean; gone?: boolean }) =>
+    this.raw(`/api/workbooks/${id}/presence`, { method: "POST", body: JSON.stringify(spot), keepalive: !!spot.gone }).then(() => undefined);
   trash = (id: string) => this.request<void>(`/api/workbooks/${id}`, { method: "DELETE" });
   untrash = (id: string) => this.request<Workbook>(`/api/workbooks/${id}/restore`, { method: "POST" });
   purge = (id: string) => this.request<void>(`/api/workbooks/${id}?forever=true`, { method: "DELETE" });
@@ -226,6 +231,8 @@ export type SheetPatch = { id: string; whole?: Sheet; cells?: Record<string, str
 export type Delta = Omit<Workbook, "data" | "values"> & {
   values?: Workbook["values"];
   delta: { base: number; order: string[]; sheets: SheetPatch[]; values?: Record<string, Record<string, Value>> };
+  /** With ``undo: true``: the operations that take the workbook back to before this edit. */
+  undo?: Op[];
 };
 
 /** ``current`` moved forward by a delta, or null when it doesn't start from ``current``. */
@@ -263,13 +270,13 @@ export function applyDelta(current: Workbook, d: Delta): Workbook | null {
       values[id] = v;
     }
   }
-  const { delta: _delta, values: _values, ...meta } = d;
+  const { delta: _delta, values: _values, undo: _undo, ...meta } = d;
   return { ...current, ...meta, data: { sheets }, values };
 }
 
 export type Op =
-  | { op: "set"; sheet: string; cells: Record<string, string | null> }
-  | { op: "style"; sheet: string; cells: Record<string, Style | null> }
+  | { op: "set"; sheet: string; cells: Record<string, string | null>; check?: boolean }
+  | { op: "style"; sheet: string; cells: Record<string, Style | null>; merge?: boolean }
   | { op: "width"; sheet: string; col: string; px: number }
   | { op: "grow"; sheet: string; rows?: number; cols?: number }
   | { op: "add_sheet"; name: string; id?: string }
@@ -290,7 +297,9 @@ export type Op =
   | { op: "delete_chart"; sheet: string; id: string }
   | { op: "add_validation"; sheet: string; rule: Partial<ValidationRule> }
   | { op: "delete_validation"; sheet: string; id: string }
-  | { op: "clear_validation"; sheet: string; range?: string };
+  | { op: "clear_validation"; sheet: string; range?: string }
+  | { op: "set_sheet"; sheet: string; props: Partial<Pick<Sheet, "rows" | "cols" | "widths" | "merges" | "freeze" | "filter" | "cf" | "validation" | "charts">> }
+  | { op: "restore_sheet"; sheet: Sheet; at: number };
 
 export type Revision = {
   id: string;
@@ -302,7 +311,22 @@ export type Revision = {
   updated_at: number;
 };
 
-export type ChangeEvent = { type: "created" | "changed" | "deleted"; workbook: string; version?: number; by?: string; client?: string | null };
+export type ChangeEvent = {
+  type: "created" | "changed" | "deleted" | "presence";
+  workbook: string;
+  version?: number;
+  by?: string;
+  client?: string | null;
+  reshaped?: boolean;
+  name?: string;
+  sheet?: string | null;
+  range?: string | null;
+  editing?: boolean;
+  gone?: boolean;
+};
+
+/** Someone else's open grid: who, and the cells they have selected. */
+export type Peer = { client: string; name: string; sheet: string | null; range: string | null; editing: boolean };
 
 export function whoDid(by: string): string {
   return by === "amy" ? "Amy" : by === "you" ? "You" : by === "import" ? "Imported" : by;

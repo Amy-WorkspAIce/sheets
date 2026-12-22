@@ -24,7 +24,7 @@ from app.db import Database
 from app.file_api import SheetsFiles
 from app.scopes import SCOPES
 from app.security import load_or_create_api_key, require_api_key
-from app.service import Events, Workbooks
+from app.service import Events, Presence, Workbooks
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger(__name__)
@@ -53,6 +53,7 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
                               "Sheets", "shs_")  # fmt: skip
     app.state.http = http or httpx.AsyncClient(timeout=30)
     app.state.books = Workbooks(Database(settings.data_dir / "sheets.db"), Events())
+    app.state.presence = Presence(app.state.books.events)
     app.state.sharing = Sharing(app.state.people, "workbook", "workbook", param="wb_id")
     app.state.sharing.accounts = app.state.hub_accounts
     app.state.sharing.adopt(app.state.books.db.all_ids())

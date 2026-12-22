@@ -24,6 +24,7 @@ SCOPES = ScopeMap(
         ("POST /mcp", TOOLS),
         ("GET /api/system", "files:read"),
         ("GET /api/events", "files:read"),
+        ("* /api/workbooks/*/presence", "files:read"),
         ("GET /api/workbooks*", "files:read"),
         ("* /api/workbooks*", "files:write"),
         ("POST /api/import", "files:write"),

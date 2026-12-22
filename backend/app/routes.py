@@ -78,6 +78,7 @@ class Edit(BaseModel):
     title: str | None = Field(default=None, max_length=300)
     client: str | None = Field(default=None, max_length=64)
     delta: bool = False
+    undo: bool = False
 
 
 @router.get("/workbooks")
@@ -120,9 +121,40 @@ async def edit_workbook(request: Request, wb_id: str, body: Edit) -> dict:
         raise HTTPException(404, "No such workbook") from None
     except BookError as exc:
         raise HTTPException(400, str(exc)) from exc
-    if body.delta:
-        return _books(request).delta(wb, before, changed)
-    return _books(request).view(wb)
+    books = _books(request)
+    out = books.delta(wb, before, changed) if body.delta else books.view(wb)
+    if body.undo:
+        out["undo"] = book.undo_ops(before["data"], wb["data"], body.ops)
+    return out
+
+
+class Spot(BaseModel):
+    client: str = Field(min_length=1, max_length=64)
+    sheet: str | None = Field(default=None, max_length=16)
+    range: str | None = Field(default=None, max_length=40)
+    editing: bool = False
+    gone: bool = False
+
+
+@router.get("/workbooks/{wb_id}/presence")
+async def presence(request: Request, wb_id: str) -> list[dict]:
+    """Who else has the workbook open, and which cells they have selected."""
+    _get(request, wb_id)
+    _need(request, wb_id, "viewer")
+    return request.app.state.presence.here(wb_id)
+
+
+@router.post("/workbooks/{wb_id}/presence", status_code=204)
+async def say_where(request: Request, wb_id: str, body: Spot) -> Response:
+    """An open grid says where its selection is (at least every 45 seconds while open), or that
+    it closed; others get it as a "presence" event."""
+    _get(request, wb_id)
+    _need(request, wb_id, "viewer")
+    spot = (
+        None if body.gone else {"sheet": body.sheet, "range": body.range, "editing": body.editing}
+    )
+    request.app.state.presence.update(wb_id, body.client, _by(request), spot)
+    return Response(status_code=204)
 
 
 @router.delete("/workbooks/{wb_id}", status_code=204)
@@ -330,7 +362,8 @@ async def ai_fill(request: Request, body: AiRequest) -> dict:
 @router.get("/events")
 async def events(request: Request, workbook: str | None = None) -> StreamingResponse:
     """Server-sent events: {"type": "created" | "changed" | "deleted", "workbook", "version",
-    "by", "client"} for one workbook, or for all of them."""
+    "by", "client", "reshaped"} for one workbook, or for all of them; for one workbook also
+    {"type": "presence", "client", "name", "sheet", "range", "editing" | "gone"}."""
     hub = _books(request).events
     channel = workbook or ALL
     if workbook:
