@@ -16,7 +16,7 @@ import {
   toTsv,
   type Rect,
 } from "../grid";
-import { Icon, type IconName } from "../icons";
+import { Icon, type IconName } from "@amy-workspaice/suite/icons";
 import { ShareButton } from "@amy-workspaice/suite/share";
 import { AiPanel, cfLooks, ChartDialog, ChartLayer, CfDialog, ContextMenu, FilterMenu, parseRange, rowPasses, type MenuItem } from "./GridExtras";
 import { useFeature } from "@amy-workspaice/suite/theme";
@@ -832,7 +832,7 @@ export function GridView({ api, id, onError, go }: Props) {
                   setFilterOpen({ x: b.left, y: b.bottom + 2, letter: colName(c) });
                 }}
               >
-                ▾
+                <Icon name="chevronDown" size={12} />
               </button>
             )}
           </div>
@@ -1106,7 +1106,7 @@ export function GridView({ api, id, onError, go }: Props) {
                     void deleteSheet(s);
                   }}
                 >
-                  ×
+                  <Icon name="close" size={12} />
                 </span>
               )}
             </button>

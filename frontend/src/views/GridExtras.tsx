@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { Api, CfRule, CfType, Chart, ChartType, Criterion, Sheet, Value } from "../api";
 import { addr, cellsIn, colIndex, parseAddr, type Rect } from "../grid";
-import { Icon } from "../icons";
+import { Icon } from "@amy-workspaice/suite/icons";
 
 
 export function parseRange(text: string): Rect | null {
