@@ -759,6 +759,7 @@ class Workbook:
         self.values: dict[tuple[str, str], object] = {}
         self.trees: dict[tuple[str, str], object] = {}
         self.busy: set[tuple[str, str]] = set()
+        self.looped = False
 
     def compute(self) -> dict[str, dict[str, object]]:
         out: dict[str, dict[str, object]] = {}
@@ -778,6 +779,7 @@ class Workbook:
             self.values[key] = v
             return v
         if key in self.busy:
+            self.looped = True
             return CIRC
         self.busy.add(key)
         try:

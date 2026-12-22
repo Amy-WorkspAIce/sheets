@@ -266,6 +266,12 @@ summary.button { display: inline-flex; align-items: center; gap: var(--space-1);
 .grid-cell.sel { background: color-mix(in srgb, var(--cyan) 14%, var(--night-100)); }
 .grid-cell.focus { box-shadow: inset 0 0 0 2px var(--cyan); }
 .grid-cell.err { color: var(--magenta); }
+.cell-lines { position: absolute; inset: -1px 0 0 -1px; pointer-events: none; }
+.cell-wrong { position: absolute; top: 0; right: 0; width: 0; height: 0; border-top: 7px solid var(--danger); border-left: 7px solid transparent; pointer-events: none; }
+.pick-btn { position: absolute; right: 1px; top: 2px; bottom: 2px; width: 18px; padding: 0; display: grid; place-items: center; background: var(--night-200); border: 1px solid var(--line-strong); color: var(--ink); z-index: 2; }
+.swatch-tool { display: inline-flex; flex-direction: column; align-items: center; gap: 1px; line-height: 1.1; }
+.swatch-bar { display: block; width: 18px; height: 4px; border: 1px solid var(--line-strong); }
+.color-menu { width: 220px; padding: var(--space-2); }
 .cell-input { position: absolute; inset: 0; width: 100%; height: 100%; border: none; padding: 0 5px; font: inherit; background: var(--night-000); box-shadow: inset 0 0 0 2px var(--cyan) !important; text-align: left; font-weight: 400; font-style: normal; }
 .grid-more { display: flex; gap: var(--space-4); padding: var(--space-2) 0 var(--space-2) 60px; position: sticky; left: 0; }
 .sheet-bar { display: flex; align-items: center; gap: var(--space-3); border-top: 1px solid var(--line); background: var(--night-100); padding: 0 var(--space-2); min-height: 36px; }

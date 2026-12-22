@@ -3,7 +3,7 @@ import type { Route } from "../App";
 import { ago, whoDid, type Api, type WorkbookSummary } from "../api";
 import { follow } from "../events";
 import { Icon } from "@amy-workspaice/suite/icons";
-import { confirmDialog } from "@amy-workspaice/suite/dialog";
+import { alertDialog, confirmDialog } from "@amy-workspaice/suite/dialog";
 
 type Props = { api: Api; onError: (e: unknown) => void; go: (r: Route) => void; trash?: boolean };
 
@@ -44,7 +44,13 @@ export function WorkbooksView({ api, onError, go, trash = false }: Props) {
     setBusy(true);
     try {
       let last = null;
-      for (const f of Array.from(files)) last = await api.importFile(f);
+      const left: string[] = [];
+      for (const f of Array.from(files)) {
+        last = await api.importFile(f);
+        for (const n of last.left_out ?? []) left.push(files.length > 1 ? `${f.name}: ${n}` : n);
+      }
+      if (left.length)
+        await alertDialog({ title: "Imported, with a few things left out", text: `Sheets doesn't have these yet, so they weren't brought in: ${left.join("; ")}.` });
       if (files.length === 1 && last) go({ view: "workbook", id: last.id });
       else load();
     } catch (e) {

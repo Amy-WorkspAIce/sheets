@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Route } from "../App";
-import { ago, whoDid, type Api, type Chart, type Criterion, type NumberFormat, type Op, type Revision, type Sheet, type Style, type Workbook } from "../api";
+import { ago, applyDelta, whoDid, type Api, type Chart, type Criterion, type NumberFormat, type Op, type Revision, type Sheet, type Style, type ValidationRule, type Value, type Workbook } from "../api";
 import { follow } from "../events";
 import {
   addr,
@@ -18,7 +18,29 @@ import {
 } from "../grid";
 import { Icon, type IconName } from "@amy-workspaice/suite/icons";
 import { ShareButton } from "@amy-workspaice/suite/share";
-import { AiPanel, cfLooks, ChartDialog, ChartLayer, CfDialog, ContextMenu, FilterMenu, parseRange, rowPasses, type MenuItem } from "./GridExtras";
+import {
+  AiPanel,
+  BORDER_PLACES,
+  borderCss,
+  borderStyles,
+  breaks,
+  cfLooks,
+  ChartDialog,
+  ChartLayer,
+  CfDialog,
+  ColorMenu,
+  ContextMenu,
+  describeRule,
+  FilterMenu,
+  inkOn,
+  listItems,
+  parseRange,
+  PickList,
+  rowPasses,
+  ruleAt,
+  ValidationDialog,
+  type MenuItem,
+} from "./GridExtras";
 import { useFeature } from "@amy-workspaice/suite/theme";
 import { confirmDialog, promptDialog } from "@amy-workspaice/suite/dialog";
 
@@ -46,6 +68,7 @@ const FORMATS: [NumberFormat, string][] = [
   ["currency", "Currency $1.00"],
   ["date", "Date 2026-01-31"],
   ["text", "Plain text"],
+  ["custom", "Custom…"],
 ];
 
 /** Apply cell, style and width operations locally, so typing shows at once. */
@@ -66,10 +89,15 @@ function applyLocal(sheets: Sheet[], ops: Op[]): Sheet[] {
           delete s.styles[a];
           continue;
         }
-        const merged: Style = { ...s.styles[a], ...st };
+        const old = s.styles[a] ?? {};
+        const merged: Style = { ...old, ...st };
+        if (st.bd) merged.bd = Object.fromEntries(Object.entries({ ...old.bd, ...st.bd }).filter(([, v]) => v));
         for (const k of Object.keys(st) as (keyof Style)[]) {
-          if (st[k] === undefined || st[k] === false || st[k] === "general") delete merged[k];
+          if (st[k] === undefined || st[k] === null || st[k] === false || st[k] === "general") delete merged[k];
         }
+        if (st.nf && st.nf !== "custom") delete merged.fmt;
+        if (merged.bd && !Object.keys(merged.bd).length) delete merged.bd;
+        if (!merged.bd) delete merged.bdc;
         if (Object.keys(merged).length) s.styles[a] = merged;
         else delete s.styles[a];
       }
@@ -105,7 +133,9 @@ export function GridView({ api, id, onError, go }: Props) {
   const [dragWidth, setDragWidth] = useState<{ col: string; px: number } | null>(null);
   const [menu, setMenu] = useState<Menu | null>(null);
   const [filterOpen, setFilterOpen] = useState<FilterOpen | null>(null);
-  const [dialog, setDialog] = useState<"cf" | "chart" | null>(null);
+  const [dialog, setDialog] = useState<"cf" | "chart" | "dv" | null>(null);
+  const [colorOpen, setColorOpen] = useState<{ x: number; y: number; key: "bg" | "color" } | null>(null);
+  const [pick, setPick] = useState<{ x: number; y: number; r: number; c: number } | null>(null);
   const [aiOpen, setAiOpen] = useState(false);
 
   const scroller = useRef<HTMLDivElement>(null);
@@ -184,9 +214,18 @@ export function GridView({ api, id, onError, go }: Props) {
       setStatus("saving");
       queue.current = queue.current.then(async () => {
         try {
-          const res = await api.edit(id, ops, { ...extra, client: CLIENT });
+          const res = await api.editDelta(id, ops, { ...extra, client: CLIENT });
           pending.current--;
-          setWb((w) => (pending.current && w ? { ...res, data: w.data } : res));
+          let stale = false;
+          setWb((w) => {
+            const next = w && applyDelta(w, res);
+            if (!next) {
+              stale = true;
+              return w;
+            }
+            return pending.current ? { ...next, data: w!.data } : next;
+          });
+          if (stale) void load(true);
           if (!pending.current) setStatus("saved");
         } catch (e) {
           pending.current--;
@@ -233,6 +272,37 @@ export function GridView({ api, id, onError, go }: Props) {
     const back: Op[] = [{ op: "style", sheet: sheet.id, cells: prev }];
     if (Object.keys(restore).length) back.push({ op: "style", sheet: sheet.id, cells: restore });
     send([{ op: "style", sheet: sheet.id, cells: next }], {}, back);
+  }
+
+  /** Different style changes per cell (borders), undone together. */
+  function setStylesByCell(cells: Record<string, Style>) {
+    if (!sheet || !Object.keys(cells).length) return;
+    const prev: Record<string, Style | null> = {};
+    const restore: Record<string, Style> = {};
+    for (const a of Object.keys(cells)) {
+      prev[a] = null;
+      if (sheet.styles[a]) restore[a] = sheet.styles[a];
+    }
+    const back: Op[] = [{ op: "style", sheet: sheet.id, cells: prev }];
+    if (Object.keys(restore).length) back.push({ op: "style", sheet: sheet.id, cells: restore });
+    send([{ op: "style", sheet: sheet.id, cells }], {}, back);
+  }
+
+  function openColor(e: React.MouseEvent, key: "bg" | "color") {
+    const b = e.currentTarget.getBoundingClientRect();
+    setColorOpen({ x: b.left, y: b.bottom + 4, key });
+  }
+
+  async function customFormat() {
+    const current = sheet?.styles[addr(focus[0], focus[1])];
+    const fmt = await promptDialog({
+      title: "Custom number format",
+      text: 'An Excel pattern, like #,##0.00 · 0.0% · 0.0 "kg" · d mmm yyyy · h:mm AM/PM · #,##0;(#,##0). Put words in quotes.',
+      label: "Pattern",
+      value: current?.nf === "custom" ? current.fmt : "#,##0.00",
+      ok: "Apply",
+    });
+    if (fmt && fmt.trim()) setStyles({ nf: "custom", fmt: fmt.trim() });
   }
 
   function undoRedo(which: "undo" | "redo") {
@@ -337,6 +407,11 @@ export function GridView({ api, id, onError, go }: Props) {
       e.preventDefault();
       setAnchor([0, 0]);
       setFocus([sheet.rows - 1, sheet.cols - 1]);
+    } else if (e.altKey && k === "ArrowDown" && ruleAt(sheet, r, c)?.type === "list") {
+      e.preventDefault();
+      const el = gridEl.current?.querySelector<HTMLElement>(".grid-cell.focus");
+      const b = el?.getBoundingClientRect();
+      setPick({ x: b?.left ?? 100, y: (b?.bottom ?? 100) + 2, r, c });
     } else if (k.startsWith("Arrow")) {
       e.preventDefault();
       const d: Record<string, Pos> = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] };
@@ -397,7 +472,7 @@ export function GridView({ api, id, onError, go }: Props) {
       for (let c = sel.left; c <= sel.right; c++) {
         const a = addr(r, c);
         rr.push(sheet.cells[a] ?? "");
-        ss.push(display(values[a], sheet.styles[a]?.nf));
+        ss.push(display(values[a], sheet.styles[a]?.nf, sheet.styles[a]?.fmt));
       }
       raw.push(rr);
       shown.push(ss);
@@ -735,6 +810,26 @@ export function GridView({ api, id, onError, go }: Props) {
 
   const looks = useMemo(() => (sheet ? cfLooks(sheet, values) : {}), [sheet, values]);
 
+  const valueAt = useCallback(
+    (name: string, a: string): Value | undefined => {
+      const s = wb?.data.sheets.find((x) => x.name.toLowerCase() === name.toLowerCase());
+      return s ? wb?.values[s.id]?.[a] : undefined;
+    },
+    [wb],
+  );
+  const itemsOf = useCallback((rule: ValidationRule) => (sheet ? listItems(rule, sheet.name, valueAt) : []), [sheet, valueAt]);
+  const invalid = useMemo(() => {
+    const out = new Map<string, string>();
+    if (!sheet?.validation?.length) return out;
+    const items = new Map(sheet.validation.map((r) => [r.id, itemsOf(r)]));
+    for (const [a, raw] of Object.entries(sheet.cells)) {
+      const p = parseRange(a);
+      const rule = p && ruleAt(sheet, p.top, p.left);
+      if (rule && breaks(rule, values[a], raw, items.get(rule.id) ?? [])) out.set(a, rule.message || `This cell takes ${describeRule(rule, items.get(rule.id) ?? [])}.`);
+    }
+    return out;
+  }, [sheet, values, itemsOf]);
+
   if (!wb || !sheet) return <div className="page muted">Loading…</div>;
 
   const body = order.length - frozenRows;
@@ -778,13 +873,17 @@ export function GridView({ api, id, onError, go }: Props) {
         const frozen = c < frozenCols;
         const filterHead = filterRect && r === filterTop && c >= filterRect.left && c <= filterRect.right;
         const active = filterHead && sheet.filter?.criteria[colName(c)];
+        const fill = look?.bg ?? st?.bg ?? undefined;
         const cellStyle: React.CSSProperties = {
           textAlign: alignOf(v, st),
           fontWeight: st?.b || look?.b ? 700 : undefined,
           fontStyle: st?.i ? "italic" : undefined,
-          background: look?.bg,
-          color: look?.color,
+          background: fill ? (inSel ? `color-mix(in srgb, var(--cyan) 22%, ${fill})` : fill) : undefined,
+          color: look?.color ?? st?.color ?? (fill ? inkOn(fill) : undefined),
         };
+        const lines = borderCss(st);
+        const wrong = invalid.get(a);
+        const listRule = isFocus && !isEditing && !viewOnly.current ? ruleAt(sheet, r, c) : null;
         const content = isEditing ? (
           <input
             ref={cellInput}
@@ -795,7 +894,7 @@ export function GridView({ api, id, onError, go }: Props) {
             onBlur={() => editingRef.current?.from === "cell" && commit(null)}
           />
         ) : (
-          display(v, st?.nf)
+          display(v, st?.nf, st?.fmt)
         );
         return (
           <div
@@ -810,8 +909,23 @@ export function GridView({ api, id, onError, go }: Props) {
             onMouseEnter={() => selecting.current && setFocus([r, c])}
             onDoubleClick={() => startEdit()}
             onContextMenu={(e) => cellMenu(e, r, c)}
-            title={isError(v) ? errorHelp(String(v)) : undefined}
+            title={isError(v) ? errorHelp(String(v)) : wrong}
           >
+            {lines && <span className="cell-lines" style={lines} />}
+            {wrong && <span className="cell-wrong" aria-label={wrong} />}
+            {listRule?.type === "list" && (
+              <button
+                className="pick-btn"
+                aria-label="Pick from the list"
+                onMouseDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  const b = (e.currentTarget.parentElement as HTMLElement).getBoundingClientRect();
+                  setPick({ x: b.left, y: b.bottom + 2, r, c });
+                }}
+              >
+                <Icon name="chevronDown" size={12} />
+              </button>
+            )}
             {merged ? (
               <div
                 className={`merge-box ${inSel ? "sel" : ""} ${isFocus ? "focus" : ""}`}
@@ -900,6 +1014,30 @@ export function GridView({ api, id, onError, go }: Props) {
           {tool(null, "Italic (Ctrl+I)", () => setStyles({ i: !focusStyle.i }), !!focusStyle.i, "I", "t-italic")}
         </span>
         <span className="tool-group">
+          <button type="button" className="tool wide swatch-tool" title="Fill color" aria-label="Fill color" onMouseDown={(e) => e.preventDefault()} onClick={(e) => openColor(e, "bg")}>
+            Fill<span className="swatch-bar" style={{ background: focusStyle.bg ?? "transparent" }} />
+          </button>
+          <button type="button" className="tool wide swatch-tool" title="Text color" aria-label="Text color" onMouseDown={(e) => e.preventDefault()} onClick={(e) => openColor(e, "color")}>
+            A<span className="swatch-bar" style={{ background: focusStyle.color ?? "currentColor" }} />
+          </button>
+          <select
+            aria-label="Borders"
+            title="Borders"
+            value=""
+            onChange={(e) => {
+              if (e.target.value && sheet) setStylesByCell(borderStyles(sel, e.target.value));
+              gridEl.current?.focus();
+            }}
+          >
+            <option value="">Borders</option>
+            {BORDER_PLACES.map(([v, label]) => (
+              <option key={v} value={v}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </span>
+        <span className="tool-group">
           {tool("alignLeft", "Align left", () => setStyles({ align: "left" }), focusStyle.align === "left")}
           {tool("alignCenter", "Center", () => setStyles({ align: "center" }), focusStyle.align === "center")}
           {tool("alignRight", "Align right", () => setStyles({ align: "right" }), focusStyle.align === "right")}
@@ -909,6 +1047,7 @@ export function GridView({ api, id, onError, go }: Props) {
           {tool(null, sheet.filter ? "Remove the filter" : "Filter the selection or the data", toggleFilter, !!sheet.filter, "Filter", "wide")}
           {tool(null, `Sort A → Z by column ${colName(focus[1])}`, () => sortBy(focus[1], false), false, "A→Z", "wide")}
           {tool(null, "Conditional formatting", () => setDialog("cf"), false, "Rules", "wide")}
+          {tool(null, "Limit what cells take: dropdown lists, numbers, dates", () => setDialog("dv"), false, "Validate", "wide")}
           {chartsOn && tool(null, "Insert a chart from the selection", () => setDialog("chart"), false, "Chart", "wide")}
         </span>
         <select
@@ -942,8 +1081,11 @@ export function GridView({ api, id, onError, go }: Props) {
         <select
           aria-label="Number format"
           value={focusStyle.nf ?? "general"}
+          title={focusStyle.nf === "custom" ? focusStyle.fmt : undefined}
           onChange={(e) => {
-            setStyles({ nf: e.target.value as NumberFormat });
+            const nf = e.target.value as NumberFormat;
+            if (nf === "custom") void customFormat();
+            else setStyles({ nf });
             gridEl.current?.focus();
           }}
         >
@@ -1071,6 +1213,40 @@ export function GridView({ api, id, onError, go }: Props) {
           onClose={() => setDialog(null)}
         />
       )}
+      {dialog === "dv" && (
+        <ValidationDialog
+          sheet={sheet}
+          selection={rectName(sel)}
+          describe={(rule) => describeRule(rule, itemsOf(rule))}
+          onAdd={(rule) => send([{ op: "add_validation", sheet: sheet.id, rule }])}
+          onDelete={(rid) => send([{ op: "delete_validation", sheet: sheet.id, id: rid }])}
+          onClose={() => setDialog(null)}
+        />
+      )}
+      {colorOpen && (
+        <ColorMenu
+          x={colorOpen.x}
+          y={colorOpen.y}
+          label={colorOpen.key === "bg" ? "Fill color" : "Text color"}
+          onPick={(c) => setStyles({ [colorOpen.key]: c })}
+          onClose={() => setColorOpen(null)}
+        />
+      )}
+      {pick &&
+        (() => {
+          const rule = ruleAt(sheet, pick.r, pick.c);
+          const a = addr(pick.r, pick.c);
+          return rule ? (
+            <PickList
+              x={pick.x}
+              y={pick.y}
+              items={itemsOf(rule)}
+              current={display(values[a], sheet.styles[a]?.nf, sheet.styles[a]?.fmt)}
+              onPick={(v) => setCells({ [a]: v })}
+              onClose={() => (setPick(null), gridEl.current?.focus())}
+            />
+          ) : null;
+        })()}
       {dialog === "chart" && (
         <ChartDialog
           range={rectName(sel.bottom > sel.top || sel.right > sel.left ? sel : (usedRect() ?? sel))}

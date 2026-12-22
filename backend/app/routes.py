@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Upl
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
-from app import __version__, assist, book, files, sheetcharts
+from app import __version__, assist, book, calc, files, sheetcharts
 from app.book import BookError
 from app.security import require_api_key
 from app.service import ALL, Workbooks
@@ -77,6 +77,7 @@ class Edit(BaseModel):
     ops: list[dict] = Field(default_factory=list, max_length=5000)
     title: str | None = Field(default=None, max_length=300)
     client: str | None = Field(default=None, max_length=64)
+    delta: bool = False
 
 
 @router.get("/workbooks")
@@ -112,12 +113,15 @@ async def get_workbook(request: Request, wb_id: str) -> dict:
 @router.patch("/workbooks/{wb_id}")
 async def edit_workbook(request: Request, wb_id: str, body: Edit) -> dict:
     try:
-        wb = _books(request).edit(wb_id, body.ops, title=body.title, client=body.client,
-                                  author=_by(request))  # fmt: skip
+        wb, before, changed = _books(request).edit_steps(
+            wb_id, body.ops, title=body.title, client=body.client, author=_by(request)
+        )
     except KeyError:
         raise HTTPException(404, "No such workbook") from None
     except BookError as exc:
         raise HTTPException(400, str(exc)) from exc
+    if body.delta:
+        return _books(request).delta(wb, before, changed)
     return _books(request).view(wb)
 
 
@@ -198,15 +202,17 @@ async def import_workbook(request: Request, file: UploadFile = File(...)) -> dic
     data = await file.read(MAX_UPLOAD + 1)
     if len(data) > MAX_UPLOAD:
         raise HTTPException(413, "That file is too big (30 MB at most).")
+    notes: list[str] = []
     try:
-        title, content = files.import_file(file.filename or "Imported", data)
+        title, content = files.import_file(file.filename or "Imported", data, notes)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     wb = _books(request).create(
         title, content, author=_by(request), note=f"Imported {file.filename}"
     )
     shared = request.app.state.sharing.claim_request(wb["id"], request)
-    return _books(request).view(wb) | ({"shared_with": shared} if shared else {})
+    extra = {"shared_with": shared} if shared else {}
+    return _books(request).view(wb) | extra | {"left_out": notes}
 
 
 @public.get("/charts/{wb_id}/{chart_id}/{sig}.png")
@@ -220,7 +226,7 @@ async def chart_png(request: Request, wb_id: str, chart_id: str, sig: str) -> Re
     if wb is None:
         raise HTTPException(404, "No such chart")
     data = book.ensure(wb["data"])
-    vals = book.values(data)
+    vals = calc.values(wb)
     for sheet in data["sheets"]:
         spec = next((c for c in sheet["charts"] if c["id"] == chart_id), None)
         if spec:

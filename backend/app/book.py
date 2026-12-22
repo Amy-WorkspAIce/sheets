@@ -2,11 +2,16 @@
 
     {"sheets": [{"id", "name", "rows", "cols",
                  "cells":  {"A1": "what was typed", ...},
-                 "styles": {"A1": {"b": true, "i": true, "align": "center", "nf": "currency"}},
+                 "styles": {"A1": {"b": true, "i": true, "align": "center", "nf": "currency",
+                                   "bg": "#fff3c4", "color": "#1f2937",
+                                   "bd": {"t": "thin", "b": "double"}, "bdc": "#000000"},
+                            "B1": {"nf": "custom", "fmt": "0.0 \"kg\""}},
                  "widths": {"A": 160},
                  "merges": ["A1:C1"], "freeze": {"rows": 1, "cols": 0},
                  "filter": {"range": "A1:D40", "criteria": {"B": {"values": ["North"]}}} | None,
                  "cf": [{"id", "range", "type", "value", "value2", "style", "low", "high"}],
+                 "validation": [{"id", "range", "type", "items" | "source", "op", "value",
+                                 "value2", "reject", "message"}],
                  "charts": [{"id", "type", "range", "title", "anchor", "width", "height",
                              "series_in", "header"}]}]}
 
@@ -22,7 +27,7 @@ import uuid
 
 from amy_common import charts
 
-from app import formulas, structure
+from app import formulas, numfmt, structure
 from app.formulas import addr, col_index, col_name, parse_input, parse_range, parse_ref
 from app.structure import parse_range_text, range_text
 
@@ -30,7 +35,9 @@ DEFAULT_ROWS, DEFAULT_COLS = 100, 26
 MAX_CELLS = 200_000
 MAX_SHEETS = 50
 MAX_INPUT = 10_000
-FORMATS = ("general", "number", "integer", "percent", "currency", "date", "text")
+FORMATS = ("general", "number", "integer", "percent", "currency", "date", "text", "custom")
+BORDERS = ("thin", "medium", "thick", "dashed", "dotted", "double")
+SIDES = ("t", "r", "b", "l")
 ALIGNS = ("left", "center", "right")
 SHEET_NAME = re.compile(r"^[^\[\]:*?/\\']{1,60}$")
 
@@ -49,7 +56,8 @@ def new_sheet(name: str) -> dict:
 
 
 def _extras() -> dict:
-    return {"merges": [], "freeze": {"rows": 0, "cols": 0}, "filter": None, "cf": [], "charts": []}
+    return {"merges": [], "freeze": {"rows": 0, "cols": 0}, "filter": None, "cf": [], "charts": [],
+            "validation": []}  # fmt: skip
 
 
 def ensure(data: dict) -> dict:
@@ -60,11 +68,13 @@ def ensure(data: dict) -> dict:
     return data
 
 
-CF_TYPES = ("greater", "less", "between", "equal", "text_contains", "blank", "not_blank",
-            "color_scale")  # fmt: skip
+COMPARE = ("greater", "less", "greater_equal", "less_equal", "equal", "not_equal", "between",
+           "not_between")  # fmt: skip
+CF_TYPES = (*COMPARE, "text_contains", "blank", "not_blank", "color_scale")
+DV_TYPES = ("list", "number", "whole", "date", "text_length")
 SERIES_IN = ("columns", "rows")
 HEX = re.compile(r"^#[0-9a-fA-F]{6}$")
-MAX_RULES, MAX_CHARTS, MAX_MERGES = 100, 20, 1000
+MAX_RULES, MAX_CHARTS, MAX_MERGES, MAX_ITEMS = 100, 20, 1000, 500
 
 
 def _range(text, what: str = "range") -> tuple[int, int, int, int]:
@@ -76,6 +86,10 @@ def _range(text, what: str = "range") -> tuple[int, int, int, int]:
 
 def _overlap(a, b) -> bool:
     return not (a[2] < b[0] or b[2] < a[0] or a[3] < b[1] or b[3] < a[1])
+
+
+def _inside(a, b) -> bool:
+    return b[0] <= a[0] and b[1] <= a[1] and a[2] <= b[2] and a[3] <= b[3]
 
 
 def _merges(items) -> list[str]:
@@ -112,7 +126,7 @@ def cf_rule(rule) -> dict:
     if kind not in CF_TYPES:
         raise BookError(f"type is one of: {', '.join(CF_TYPES)}.")
     out: dict = {"id": str(rule.get("id") or _sid())[:16], "range": range_text(rng), "type": kind}
-    if kind in ("greater", "less", "equal", "between", "text_contains"):
+    if kind in COMPARE or kind == "text_contains":
         if rule.get("value") in (None, ""):
             raise BookError(f"A {kind} rule needs a value.")
         out["value"] = (
@@ -120,9 +134,9 @@ def cf_rule(rule) -> dict:
             if kind != "text_contains"
             else str(rule["value"])[:200]
         )
-    if kind == "between":
+    if kind in ("between", "not_between"):
         if rule.get("value2") in (None, ""):
-            raise BookError("A between rule needs value and value2.")
+            raise BookError(f"A {kind} rule needs value and value2.")
         out["value2"] = structure.criterion_value(rule["value2"])
     if kind == "color_scale":
         out["low"] = _color(rule.get("low"), "low") or "#eb6834"
@@ -136,6 +150,170 @@ def cf_rule(rule) -> dict:
             style = {"bg": "#e34948", "color": "#ffffff"}
         out["style"] = style
     return out
+
+
+def compare(op: str, x, a, b=None) -> bool:
+    """Whether ``x`` passes a comparison (numbers with numbers, else text, ignoring case)."""
+    if op in ("between", "not_between"):
+        lo, hi = sorted((a, b), key=lambda v: (isinstance(v, str), v))
+        inside = compare("greater_equal", x, lo) and compare("less_equal", x, hi)
+        return inside if op == "between" else not inside
+    numeric = isinstance(a, int | float) and not isinstance(a, bool)
+    if numeric:
+        if not isinstance(x, int | float) or isinstance(x, bool):
+            return op == "not_equal"
+        p, q = float(x), float(a)
+    else:
+        p, q = str("" if x is None else x).lower(), str(a).lower()
+    return {"greater": p > q, "less": p < q, "greater_equal": p >= q, "less_equal": p <= q,
+            "equal": p == q, "not_equal": p != q}[op]  # fmt: skip
+
+
+SOURCE = re.compile(
+    r"^(?:(?:'((?:[^']|'')+)'|([A-Za-z_][\w.]*))!)?(\$?[A-Za-z]{1,2}\$?\d+(?::\$?[A-Za-z]{1,2}\$?\d+)?)$"
+)
+
+
+def _source(text) -> str:
+    raw = str(text or "").strip().lstrip("=")
+    m = SOURCE.match(raw)
+    if not m or not parse_range_text(m[3].replace("$", "")):
+        raise BookError(f'"{text}" isn\'t a range for the list (like A1:A10 or Lists!A1:A10).')
+    return raw.replace("$", "")
+
+
+def _dv_value(kind: str, v):
+    if kind == "date":
+        n, _ = parse_input(str(v))
+        if not isinstance(n, int | float) or isinstance(n, bool):
+            raise BookError("Date rules take dates like 2026-01-31.")
+        return formulas.serial_date(n).isoformat()
+    n = structure.criterion_value(v)
+    if not isinstance(n, int | float):
+        raise BookError(f"A {kind} rule compares with numbers.")
+    return n
+
+
+def dv_rule(rule) -> dict:
+    """A data validation rule: which input a range takes (a list to pick from, numbers, whole
+    numbers, dates or a text length), and whether other input is refused or only flagged."""
+    if not isinstance(rule, dict):
+        raise BookError("A validation rule is an object with range and type.")
+    rng = _range(rule.get("range"))
+    kind = rule.get("type") or "list"
+    if kind not in DV_TYPES:
+        raise BookError(f"type is one of: {', '.join(DV_TYPES)}.")
+    out: dict = {"id": str(rule.get("id") or _sid())[:16], "range": range_text(rng), "type": kind}
+    if kind == "list":
+        if rule.get("source"):
+            out["source"] = _source(rule["source"])
+        else:
+            items = rule.get("items")
+            if isinstance(items, str):
+                items = items.split(",")
+            items = [str(i).strip()[:200] for i in (items or []) if str(i).strip()]
+            if not items:
+                raise BookError("A list rule needs items (or a source range).")
+            out["items"] = list(dict.fromkeys(items))[:MAX_ITEMS]
+    else:
+        op = rule.get("op") or "between"
+        if op not in COMPARE:
+            raise BookError(f"op is one of: {', '.join(COMPARE)}.")
+        if rule.get("value") in (None, ""):
+            raise BookError(f"A {kind} rule needs a value.")
+        out["op"], out["value"] = op, _dv_value(kind, rule["value"])
+        if op in ("between", "not_between"):
+            if rule.get("value2") in (None, ""):
+                raise BookError(f"A {op} rule needs value and value2.")
+            out["value2"] = _dv_value(kind, rule["value2"])
+    out["reject"] = rule.get("reject", True) is not False
+    if rule.get("message"):
+        out["message"] = str(rule["message"]).strip()[:200]
+    return out
+
+
+def _source_cells(data: dict, sheet: dict, source: str) -> tuple[str, tuple[int, int, int, int]]:
+    m = SOURCE.match(source)
+    name = (m[1].replace("''", "'") if m[1] else m[2]) if m else None
+    target = find_sheet(data, name) if name else sheet
+    return target["name"], parse_range_text(m[3]) if m else (0, 0, 0, 0)
+
+
+def list_items(data: dict, sheet: dict, rule: dict, engine=None) -> list[str]:
+    """The choices of a list rule: its items, or the shown values of its source range."""
+    if rule.get("type") != "list":
+        return []
+    if "items" in rule:
+        return rule["items"]
+    try:
+        name, (t, left, b, r) = _source_cells(data, sheet, rule["source"])
+    except BookError:
+        return []
+    engine = engine or formulas.Workbook({s["name"]: s["cells"] for s in data["sheets"]})
+    out = []
+    for row in range(t, min(b, t + MAX_ITEMS) + 1):
+        for col in range(left, r + 1):
+            v = engine.value(name, addr(row, col))
+            if v not in (None, ""):
+                out.append(formulas.display(v))
+    return list(dict.fromkeys(out))
+
+
+def rule_at(sheet: dict, r: int, c: int) -> dict | None:
+    """The validation rule for a cell (the last one added that covers it)."""
+    for rule in reversed(sheet.get("validation") or []):
+        rng = parse_range_text(rule["range"])
+        if rng and rng[0] <= r <= rng[2] and rng[1] <= c <= rng[3]:
+            return rule
+    return None
+
+
+NAMES = {"greater": "more than", "less": "less than", "greater_equal": "at least",
+         "less_equal": "at most", "equal": "equal to", "not_equal": "other than",
+         "between": "between", "not_between": "not between"}  # fmt: skip
+
+
+def describe_rule(rule: dict, items: list[str] | None = None) -> str:
+    if rule["type"] == "list":
+        shown = items if items is not None else rule.get("items") or []
+        more = f" (and {len(shown) - 10} more)" if len(shown) > 10 else ""
+        return "one of: " + ", ".join(shown[:10]) + more if shown else "an item from its list"
+    what = {"number": "a number", "whole": "a whole number", "date": "a date",
+            "text_length": "text with a length"}[rule["type"]]  # fmt: skip
+    rest = f"{NAMES[rule['op']]} {rule['value']}"
+    if rule["op"] in ("between", "not_between"):
+        rest += f" and {rule['value2']}"
+    return f"{what} {rest}"
+
+
+def problem(data: dict, sheet: dict, a: str, text: str, engine=None) -> str | None:
+    """Why ``text`` doesn't fit the validation rule on cell ``a`` (None when it does)."""
+    p = parse_ref(a)
+    rule = rule_at(sheet, *p) if p else None
+    if rule is None or text == "" or text.startswith("="):
+        return None
+    v, _ = parse_input(text)
+    kind = rule["type"]
+    items = None
+    if kind == "list":
+        items = list_items(data, sheet, rule, engine)
+        ok = text.strip().lower() in {i.lower() for i in items} or any(
+            isinstance(v, int | float) and parse_input(i)[0] == v for i in items
+        )
+    elif kind == "text_length":
+        ok = compare(rule["op"], len(text), rule["value"], rule.get("value2"))
+    else:
+        number = isinstance(v, int | float) and not isinstance(v, bool)
+        ok = number and (kind != "whole" or float(v).is_integer())
+        if ok:
+            lo, hi = rule["value"], rule.get("value2")
+            if kind == "date":
+                lo = parse_input(lo)[0]
+                hi = parse_input(hi)[0] if hi is not None else None
+            ok = compare(rule["op"], v, lo, hi)
+    if ok:
+        return None
+    return rule.get("message") or f"{a} takes {describe_rule(rule, items)}."
 
 
 def chart_spec(ch, current: dict | None = None) -> dict:
@@ -215,7 +393,8 @@ def normalize(data: dict) -> dict:
         _fit(sheet, int(raw.get("rows") or 0), int(raw.get("cols") or 0))
         sheet["merges"] = _merges(raw.get("merges"))
         sheet["freeze"] = _freeze(raw.get("freeze"))
-        for key, clean, limit in (("cf", cf_rule, MAX_RULES), ("charts", chart_spec, MAX_CHARTS)):
+        for key, clean, limit in (("cf", cf_rule, MAX_RULES), ("charts", chart_spec, MAX_CHARTS),
+                                  ("validation", dv_rule, MAX_RULES)):  # fmt: skip
             for item in (raw.get(key) or [])[:limit]:
                 try:
                     sheet[key].append(clean(item))
@@ -241,8 +420,22 @@ def _style(st) -> dict:
         out["i"] = True
     if st.get("align") in ALIGNS:
         out["align"] = st["align"]
-    if st.get("nf") in FORMATS and st["nf"] != "general":
+    if st.get("nf") == "custom":
+        fmt = str(st.get("fmt") or "").strip()[: numfmt.MAX_PATTERN]
+        if fmt and fmt.lower() != "general":
+            out["nf"], out["fmt"] = "custom", fmt
+    elif st.get("nf") in FORMATS and st["nf"] != "general":
         out["nf"] = st["nf"]
+    for key in ("bg", "color", "bdc"):
+        if isinstance(st.get(key), str) and HEX.match(st[key]):
+            out[key] = st[key].lower()
+    bd = st.get("bd")
+    if isinstance(bd, dict):
+        sides = {k: v for k, v in bd.items() if k in SIDES and v in BORDERS}
+        if sides:
+            out["bd"] = {k: sides[k] for k in SIDES if k in sides}
+    if "bd" not in out:
+        out.pop("bdc", None)
     return out
 
 
@@ -294,6 +487,9 @@ def _rename_refs(data: dict, old: str, new: str) -> None:
                 s["cells"][a] = "".join(
                     p if i % 2 else pat.sub(lambda _m: target, p) for i, p in enumerate(parts)
                 )
+        for rule in s.get("validation", []):
+            if "source" in rule:
+                rule["source"] = pat.sub(lambda _m: target, rule["source"])
 
 
 def _cell_key(a: str) -> str:
@@ -310,11 +506,18 @@ def apply(data: dict, ops: list[dict]) -> dict:
         kind = op.get("op")
         if kind == "set":
             sheet = find_sheet(data, op.get("sheet"))
+            checked = sheet.get("validation") and op.get("check", True)
+            engine = None
             for a, v in (op.get("cells") or {}).items():
                 key = _cell_key(a)
                 text = "" if v is None else str(v)
                 if len(text) > MAX_INPUT:
                     raise BookError(f"{key} is too long ({MAX_INPUT} characters at most).")
+                if checked and (rule := rule_at(sheet, *parse_ref(key))) and rule["reject"]:
+                    if rule["type"] == "list" and "source" in rule and engine is None:
+                        engine = formulas.Workbook({s["name"]: s["cells"] for s in data["sheets"]})
+                    if msg := problem(data, sheet, key, text, engine):
+                        raise BookError(msg)
                 if text == "":
                     sheet["cells"].pop(key, None)
                 else:
@@ -326,11 +529,22 @@ def apply(data: dict, ops: list[dict]) -> dict:
             sheet = find_sheet(data, op.get("sheet"))
             for a, st in (op.get("cells") or {}).items():
                 key = _cell_key(a)
-                merged = {**sheet["styles"].get(key, {}), **(st or {})} if st else {}
+                if st and st.get("nf") == "custom" and not numfmt.valid(str(st.get("fmt") or "")):
+                    raise BookError(
+                        f'"{st.get("fmt") or ""}" isn\'t a number format (like #,##0.00 or '
+                        'd mmm yyyy; put words in quotes: 0 "kg").'
+                    )
+                old = sheet["styles"].get(key, {})
+                merged = {**old, **(st or {})} if st else {}
+                if st and isinstance(st.get("bd"), dict) and op.get("merge", True):
+                    sides = {**(old.get("bd") or {}), **st["bd"]}
+                    merged["bd"] = {k: v for k, v in sides.items() if v}
                 if op.get("merge", True) and st:
                     for k, v in st.items():
                         if v in (None, False, "general"):
                             merged.pop(k, None)
+                    if st.get("nf") and st["nf"] != "custom":
+                        merged.pop("fmt", None)
                 clean = _style(merged)
                 if clean:
                     sheet["styles"][key] = clean
@@ -445,6 +659,32 @@ def apply(data: dict, ops: list[dict]) -> dict:
                 ]
             else:
                 sheet["cf"] = []
+        elif kind == "add_validation":
+            sheet = find_sheet(data, op.get("sheet"))
+            rule = dv_rule(op.get("rule"))
+            new = parse_range_text(rule["range"])
+            sheet["validation"] = [
+                r for r in sheet["validation"] if not _inside(parse_range_text(r["range"]), new)
+            ]
+            if len(sheet["validation"]) >= MAX_RULES:
+                raise BookError(f"A sheet holds at most {MAX_RULES} validation rules.")
+            if "source" in rule:
+                _source_cells(data, sheet, rule["source"])
+            sheet["validation"].append(rule)
+        elif kind == "delete_validation":
+            sheet = find_sheet(data, op.get("sheet"))
+            sheet["validation"] = [r for r in sheet["validation"] if r["id"] != op.get("id")]
+        elif kind == "clear_validation":
+            sheet = find_sheet(data, op.get("sheet"))
+            if op.get("range"):
+                rng = _range(op["range"])
+                sheet["validation"] = [
+                    r
+                    for r in sheet["validation"]
+                    if not _overlap(parse_range_text(r["range"]), rng)
+                ]
+            else:
+                sheet["validation"] = []
         elif kind == "add_chart":
             sheet = find_sheet(data, op.get("sheet"))
             if len(sheet["charts"]) >= MAX_CHARTS:
@@ -525,8 +765,46 @@ def block(data: dict, start: str, rows: list[list]) -> dict[str, str | None]:
     return out
 
 
+BORDER_PLACES = ("all", "outer", "inner", "top", "bottom", "left", "right", "none")
+
+
+def border_styles(rng, where: str, line: str = "thin", color: str | None = None) -> dict:
+    """Style changes that draw borders on a range: around every cell, around the outside,
+    between the cells inside, along one edge, or none (which removes them)."""
+    if where not in BORDER_PLACES:
+        raise BookError(f"Borders go: {', '.join(BORDER_PLACES)}.")
+    if line not in BORDERS:
+        raise BookError(f"A border line is one of: {', '.join(BORDERS)}.")
+    top, left, bottom, right = rng
+    out: dict = {}
+    for r in range(top, bottom + 1):
+        for c in range(left, right + 1):
+            if where == "none":
+                out[addr(r, c)] = {"bd": None, "bdc": None}
+                continue
+            edge = {"t": r == top, "b": r == bottom, "l": c == left, "r": c == right}
+            sides = {
+                "all": list(SIDES),
+                "outer": [k for k in SIDES if edge[k]],
+                "inner": [k for k in SIDES if not edge[k]],
+                "top": ["t"] if edge["t"] else [],
+                "bottom": ["b"] if edge["b"] else [],
+                "left": ["l"] if edge["l"] else [],
+                "right": ["r"] if edge["r"] else [],
+            }[where]
+            if sides:
+                st: dict = {"bd": dict.fromkeys(sides, line)}
+                if color:
+                    st["bdc"] = color
+                out[addr(r, c)] = st
+    return out
+
+
 def shown(value, style: dict | None) -> str:
-    return formulas.display(value, (style or {}).get("nf"))
+    style = style or {}
+    if style.get("nf") == "custom" and value is not None and not isinstance(value, formulas.Err):
+        return numfmt.render(value, style.get("fmt") or "General")
+    return formulas.display(value, style.get("nf"))
 
 
 def auto_format(raw: str) -> str | None:

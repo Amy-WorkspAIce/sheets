@@ -1,6 +1,6 @@
 [project]
 name = "amy-sheets"
-version = "0.10.1"
+version = "0.11.0"
 description = "Sheets: spreadsheets for Amy-WorkspAIce, that Amy can read and edit."
 license = "AGPL-3.0-or-later"
 requires-python = ">=3.11"

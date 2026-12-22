@@ -3,7 +3,7 @@
 import asyncio
 from collections import defaultdict
 
-from app import book, sheetcharts
+from app import book, calc, sheetcharts
 from app.db import Database
 
 ALL = "*"
@@ -55,10 +55,45 @@ class Workbooks:
         chart's picture is."""
         out = {k: v for k, v in wb.items() if k != "text"}
         out["data"] = book.ensure(out["data"])
-        out["values"] = book.values(out["data"])
+        out["values"] = calc.values(wb)
+        self._sign(out)
+        return out
+
+    def _sign(self, out: dict) -> None:
         for s in out["data"]["sheets"]:
             for ch in s["charts"]:
-                ch["src"] = sheetcharts.src(self.key, wb["id"], ch["id"])
+                ch["src"] = sheetcharts.src(self.key, out["id"], ch["id"])
+
+    def delta(self, wb: dict, before: dict, changed: dict | None) -> dict:
+        """What an editor that has ``before`` needs to reach ``wb``: sheets whose cells or
+        styles changed send just those, others whole; values send only what changed (all of
+        them when the workbook was computed in full)."""
+        out = {k: v for k, v in wb.items() if k not in ("text", "data")}
+        old = {s["id"]: s for s in book.ensure(before["data"])["sheets"]}
+        sheets = []
+        for s in wb["data"]["sheets"]:
+            prev = old.get(s["id"])
+            if prev is None or any(
+                prev.get(k) != s.get(k) for k in s if k not in ("cells", "styles")
+            ):
+                sheets.append({"id": s["id"], "whole": s})
+                continue
+            patch: dict = {"id": s["id"]}
+            for part in ("cells", "styles"):
+                a, b = prev[part], s[part]
+                diff = {k: v for k, v in b.items() if a.get(k) != v}
+                diff.update({k: None for k in a if k not in b})
+                if diff:
+                    patch[part] = diff
+            sheets.append(patch)
+        out["delta"] = {"base": before["version"], "order": [s["id"] for s in wb["data"]["sheets"]],
+                        "sheets": sheets}  # fmt: skip
+        if changed is None:
+            out["values"] = calc.values(wb)
+        else:
+            out["delta"]["values"] = changed
+        signed = {"id": wb["id"], "data": {"sheets": [p["whole"] for p in sheets if "whole" in p]}}
+        self._sign(signed)
         return out
 
     def create(self, title: str, data: dict | None = None, author: str = "you",
@@ -68,7 +103,12 @@ class Workbooks:
         self._changed(wb, "created")
         return wb
 
-    def edit(
+    def edit(self, wb_id: str, ops: list[dict], **kw) -> dict:
+        """Apply operations to the latest version. KeyError if missing, BookError if an
+        operation doesn't fit."""
+        return self.edit_steps(wb_id, ops, **kw)[0]
+
+    def edit_steps(
         self,
         wb_id: str,
         ops: list[dict],
@@ -78,11 +118,13 @@ class Workbooks:
         note: str = "",
         new_revision: bool = False,
         client: str | None = None,
-    ) -> dict:
-        """Apply operations to the latest version. KeyError if missing, BookError if an
-        operation doesn't fit."""
+    ) -> tuple[dict, dict, dict | None]:
+        """(new version, the version it was made from, the values that changed or None when
+        everything was computed again)."""
+        seen: dict = {}
 
         def change(wb: dict):
+            seen["before"] = dict(wb)
             data = book.apply(wb["data"], ops)
             return (
                 (title.strip()[:300] or wb["title"]) if title else wb["title"],
@@ -91,8 +133,9 @@ class Workbooks:
             )
 
         wb = self.db.update(wb_id, change, author, note, new_revision)
+        changed = calc.advance(wb_id, seen["before"]["version"], wb)
         self._changed(wb, client=client)
-        return wb
+        return wb, seen["before"], changed
 
     def replace(self, wb_id: str, data: dict, title: str, author: str, note: str) -> dict:
         """Swap in whole workbook data (restores)."""

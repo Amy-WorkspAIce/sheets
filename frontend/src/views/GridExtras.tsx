@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { Api, CfRule, CfType, Chart, ChartType, Criterion, Sheet, Value } from "../api";
+import type { Api, BorderLine, CfRule, CfType, Chart, ChartType, Compare, Criterion, Sheet, Style, ValidationRule, ValidationType, Value } from "../api";
 import { addr, cellsIn, colIndex, parseAddr, type Rect } from "../grid";
 import { Icon } from "@amy-workspaice/suite/icons";
 
@@ -84,8 +84,33 @@ export function cfLooks(sheet: Sheet, values: Record<string, Value>): Record<str
   return out;
 }
 
+export const COMPARES: [Compare, string][] = [
+  ["greater", "Greater than"],
+  ["less", "Less than"],
+  ["greater_equal", "At least"],
+  ["less_equal", "At most"],
+  ["equal", "Equal to"],
+  ["not_equal", "Not equal to"],
+  ["between", "Between"],
+  ["not_between", "Not between"],
+];
+const SYMBOL: Record<string, string> = { greater: ">", less: "<", greater_equal: ">=", less_equal: "<=", equal: "=", not_equal: "<>" };
+const isCompare = (t: string): t is Compare => COMPARES.some(([c]) => c === t);
+const two = (t: string) => t === "between" || t === "not_between";
+
+/** The server's comparison (app.book.compare): numbers with numbers, else text ignoring case. */
+export function compareTo(op: Compare, v: Value | undefined, a: string | number | undefined, b?: string | number): boolean {
+  if (two(op)) {
+    const [lo, hi] = [a, b].sort((x, y) => (num(x) ?? 0) - (num(y) ?? 0));
+    const inside = compareTo("greater_equal", v, lo) && compareTo("less_equal", v, hi);
+    return op === "between" ? inside : !inside;
+  }
+  return compare(v, SYMBOL[op], a);
+}
+
 function matches(rule: CfRule, v: Value | undefined): boolean {
   const blank = v === null || v === undefined || v === "";
+  if (isCompare(rule.type)) return !blank && compareTo(rule.type, v, rule.value, rule.value2);
   switch (rule.type) {
     case "blank":
       return blank;
@@ -93,20 +118,120 @@ function matches(rule: CfRule, v: Value | undefined): boolean {
       return !blank;
     case "text_contains":
       return !blank && shown(v).toLowerCase().includes(String(rule.value ?? "").toLowerCase());
-    case "greater":
-      return !blank && compare(v, ">", rule.value);
-    case "less":
-      return !blank && compare(v, "<", rule.value);
-    case "equal":
-      return !blank && compare(v, "=", rule.value);
-    case "between": {
-      const lo = num(rule.value);
-      const hi = num(rule.value2);
-      return typeof v === "number" && lo !== null && hi !== null && v >= Math.min(lo, hi) && v <= Math.max(lo, hi);
-    }
     default:
       return false;
   }
+}
+
+/** The validation rule for a cell: the last one added that covers it (as on the server). */
+export function ruleAt(sheet: Sheet, r: number, c: number): ValidationRule | null {
+  const rules = sheet.validation ?? [];
+  for (let i = rules.length - 1; i >= 0; i--) {
+    const g = parseRange(rules[i].range);
+    if (g && r >= g.top && r <= g.bottom && c >= g.left && c <= g.right) return rules[i];
+  }
+  return null;
+}
+
+/** A list rule's choices: its items, or the values shown in its source range. */
+export function listItems(rule: ValidationRule, sheetName: string, valueAt: (sheet: string, a: string) => Value | undefined): string[] {
+  if (rule.type !== "list") return [];
+  if (rule.items) return rule.items;
+  const m = /^(?:'((?:[^']|'')+)'|([^!]+))!(.+)$/.exec(rule.source ?? "");
+  const name = m ? (m[1]?.replace(/''/g, "'") ?? m[2]) : sheetName;
+  const g = parseRange(m ? m[3] : (rule.source ?? ""));
+  if (!g) return [];
+  const out: string[] = [];
+  for (const [r, c] of cellsIn({ ...g, bottom: Math.min(g.bottom, g.top + 500) })) {
+    const v = valueAt(name, addr(r, c));
+    const t = shown(v);
+    if (t !== "" && !out.includes(t)) out.push(t);
+  }
+  return out;
+}
+
+const DV_WHAT: Record<Exclude<ValidationType, "list">, string> = { number: "a number", whole: "a whole number", date: "a date", text_length: "text with a length" };
+
+export function describeRule(rule: ValidationRule, items: string[]): string {
+  if (rule.type === "list") return items.length ? `one of: ${items.slice(0, 10).join(", ")}${items.length > 10 ? ` (and ${items.length - 10} more)` : ""}` : "an item from its list";
+  const name = COMPARES.find(([c]) => c === rule.op)?.[1].toLowerCase() ?? "";
+  return `${DV_WHAT[rule.type]} ${name} ${rule.value}${two(rule.op ?? "") ? ` and ${rule.value2}` : ""}`;
+}
+
+const isoSerial = (iso: string | number | undefined) => {
+  const m = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(String(iso ?? ""));
+  return m ? Math.round((Date.UTC(+m[1], +m[2] - 1, +m[3]) - Date.UTC(1899, 11, 30)) / 86400000) : num(iso ?? undefined);
+};
+
+/** Whether a cell's value breaks its rule (shown with a mark; the server refuses typed input
+ * that breaks a refusing rule). */
+export function breaks(rule: ValidationRule, v: Value | undefined, raw: string, items: string[]): boolean {
+  if (raw === "" || v === null || v === undefined || v === "") return false;
+  if (rule.type === "list") return !items.some((i) => i.toLowerCase() === shown(v).toLowerCase() || (typeof v === "number" && num(i) === v));
+  if (rule.type === "text_length") return !compareTo(rule.op!, raw.startsWith("=") ? shown(v).length : raw.length, rule.value, rule.value2);
+  if (typeof v !== "number" || (rule.type === "whole" && !Number.isInteger(v))) return true;
+  if (rule.type === "date") return !compareTo(rule.op!, v, isoSerial(rule.value) ?? undefined, isoSerial(rule.value2) ?? undefined);
+  return !compareTo(rule.op!, v, rule.value, rule.value2);
+}
+
+export const BORDER_PLACES: [string, string][] = [
+  ["all", "All borders"],
+  ["outer", "Outside borders"],
+  ["thick", "Thick outside border"],
+  ["inner", "Inside borders"],
+  ["top", "Top border"],
+  ["bottom", "Bottom border"],
+  ["double", "Double bottom border"],
+  ["left", "Left border"],
+  ["right", "Right border"],
+  ["none", "No borders"],
+];
+
+/** Style changes that draw borders on a range (the server's app.book.border_styles). */
+export function borderStyles(g: Rect, place: string): Record<string, Style> {
+  const where = place === "thick" ? "outer" : place === "double" ? "bottom" : place;
+  const line: BorderLine = place === "thick" ? "thick" : place === "double" ? "double" : "thin";
+  const out: Record<string, Style> = {};
+  for (const [r, c] of cellsIn(g)) {
+    if (where === "none") {
+      out[addr(r, c)] = { bd: null, bdc: null };
+      continue;
+    }
+    const edge = { t: r === g.top, b: r === g.bottom, l: c === g.left, r: c === g.right };
+    const all = ["t", "r", "b", "l"] as const;
+    const sides = {
+      all: [...all],
+      outer: all.filter((k) => edge[k]),
+      inner: all.filter((k) => !edge[k]),
+      top: edge.t ? ["t" as const] : [],
+      bottom: edge.b ? ["b" as const] : [],
+      left: edge.l ? ["l" as const] : [],
+      right: edge.r ? ["r" as const] : [],
+    }[where] ?? [];
+    if (sides.length) out[addr(r, c)] = { bd: Object.fromEntries(sides.map((k) => [k, line])) };
+  }
+  return out;
+}
+
+const CSS_LINE: Record<BorderLine, string> = { thin: "1px solid", medium: "2px solid", thick: "3px solid", dashed: "1px dashed", dotted: "1px dotted", double: "3px double" };
+
+/** The CSS for a cell's own borders, drawn over the grid lines. */
+export function borderCss(st: Style | undefined): React.CSSProperties | null {
+  if (!st?.bd) return null;
+  const color = st.bdc ?? "var(--ink)";
+  const css: React.CSSProperties = {};
+  if (st.bd.t) css.borderTop = `${CSS_LINE[st.bd.t]} ${color}`;
+  if (st.bd.r) css.borderRight = `${CSS_LINE[st.bd.r]} ${color}`;
+  if (st.bd.b) css.borderBottom = `${CSS_LINE[st.bd.b]} ${color}`;
+  if (st.bd.l) css.borderLeft = `${CSS_LINE[st.bd.l]} ${color}`;
+  return css;
+}
+
+/** Dark or light text, whichever reads on a fill. */
+export function inkOn(bg: string): string {
+  const p = (i: number) => parseInt(bg.slice(1 + i * 2, 3 + i * 2), 16) / 255;
+  const lum = 0.2126 * p(0) + 0.7152 * p(1) + 0.0722 * p(2);
+  return lum > 0.55 ? "#111111" : "#ffffff";
 }
 
 
@@ -262,10 +387,7 @@ export function FilterMenu({
 
 const SWATCHES = ["#e34948", "#eb6834", "#eda100", "#1baf7a", "#2a78d6", "#6250d6", "#e87ba4", "#ffffff", "#1d1b20"];
 const CF_NAMES: [CfType, string][] = [
-  ["greater", "Greater than"],
-  ["less", "Less than"],
-  ["between", "Between"],
-  ["equal", "Equal to"],
+  ...COMPARES,
   ["text_contains", "Text contains"],
   ["blank", "Is empty"],
   ["not_blank", "Is not empty"],
@@ -286,7 +408,7 @@ export function CfDialog({ sheet, selection, onAdd, onDelete, onClose }: {
   const [bg, setBg] = useState("#e34948");
   const [color, setColor] = useState("#ffffff");
   const [bold, setBold] = useState(false);
-  const needs = type === "greater" || type === "less" || type === "equal" || type === "between" || type === "text_contains";
+  const needs = isCompare(type) || type === "text_contains";
   return (
     <Dialog title="Conditional formatting" onClose={onClose}>
       {sheet.cf.length > 0 && (
@@ -298,7 +420,7 @@ export function CfDialog({ sheet, selection, onAdd, onDelete, onClose }: {
               </span>
               <span className="small">
                 {r.range}: {CF_NAMES.find((n) => n[0] === r.type)?.[1]} {r.value ?? ""}
-                {r.type === "between" ? ` and ${r.value2}` : ""}
+                {two(r.type) ? ` and ${r.value2}` : ""}
               </span>
               <button className="link small danger" onClick={() => onDelete(r.id)} aria-label="Delete rule">
                 <Icon name="close" size={12} />
@@ -314,7 +436,7 @@ export function CfDialog({ sheet, selection, onAdd, onDelete, onClose }: {
           onAdd(
             type === "color_scale"
               ? { range, type, low: bg, high: color === "#ffffff" ? "#1baf7a" : color }
-              : { range, type, value: needs ? value : undefined, value2: type === "between" ? value2 : undefined, style: { bg, color, b: bold } },
+              : { range, type, value: needs ? value : undefined, value2: two(type) ? value2 : undefined, style: { bg, color, b: bold } },
           );
         }}
       >
@@ -335,7 +457,7 @@ export function CfDialog({ sheet, selection, onAdd, onDelete, onClose }: {
         {needs && (
           <div className="row-fields">
             <input value={value} onChange={(e) => setValue(e.target.value)} placeholder="Value" aria-label="Value" required />
-            {type === "between" && <input value={value2} onChange={(e) => setValue2(e.target.value)} placeholder="and" aria-label="Second value" required />}
+            {two(type) && <input value={value2} onChange={(e) => setValue2(e.target.value)} placeholder="and" aria-label="Second value" required />}
           </div>
         )}
         <div className="field">
@@ -360,6 +482,168 @@ export function CfDialog({ sheet, selection, onAdd, onDelete, onClose }: {
     </Dialog>
   );
 }
+
+const DV_TYPES: [ValidationType, string][] = [
+  ["list", "A list to pick from"],
+  ["number", "A number"],
+  ["whole", "A whole number"],
+  ["date", "A date"],
+  ["text_length", "Text of a length"],
+];
+
+/** Which input a range takes: a dropdown list, numbers, whole numbers, dates or a text length;
+ * other input is refused, or only marked. */
+export function ValidationDialog({ sheet, selection, describe, onAdd, onDelete, onClose }: {
+  sheet: Sheet;
+  selection: string;
+  describe: (rule: ValidationRule) => string;
+  onAdd: (rule: Partial<ValidationRule>) => void;
+  onDelete: (id: string) => void;
+  onClose: () => void;
+}) {
+  const [range, setRange] = useState(selection);
+  const [type, setType] = useState<ValidationType>("list");
+  const [fromCells, setFromCells] = useState(false);
+  const [items, setItems] = useState("");
+  const [source, setSource] = useState("");
+  const [op, setOp] = useState<Compare>("between");
+  const [value, setValue] = useState("");
+  const [value2, setValue2] = useState("");
+  const [reject, setReject] = useState(true);
+  const [message, setMessage] = useState("");
+  const rules = sheet.validation ?? [];
+  return (
+    <Dialog title="Limit what cells take" onClose={onClose}>
+      {rules.length > 0 && (
+        <ul className="cf-list">
+          {rules.map((r) => (
+            <li key={r.id}>
+              <span className="small">
+                {r.range}: {describe(r)} · {r.reject ? "refuses others" : "marks others"}
+              </span>
+              <button className="link small danger" onClick={() => onDelete(r.id)} aria-label={`Delete the rule on ${r.range}`}>
+                <Icon name="close" size={12} />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <form
+        className="dialog-form"
+        onSubmit={(e) => {
+          e.preventDefault();
+          const base = { range, type, reject, message: message.trim() || undefined };
+          if (type === "list") onAdd(fromCells ? { ...base, source } : { ...base, items: items.split(/[\n,]/).map((i) => i.trim()).filter(Boolean) });
+          else onAdd({ ...base, op, value, value2: two(op) ? value2 : undefined });
+        }}
+      >
+        <label className="field">
+          <span className="field-label">Cells</span>
+          <input value={range} onChange={(e) => setRange(e.target.value.toUpperCase())} />
+        </label>
+        <label className="field">
+          <span className="field-label">Take</span>
+          <select value={type} onChange={(e) => setType(e.target.value as ValidationType)}>
+            {DV_TYPES.map(([t, n]) => (
+              <option key={t} value={t}>
+                {n}
+              </option>
+            ))}
+          </select>
+        </label>
+        {type === "list" ? (
+          <>
+            <div className="row-fields small">
+              <label>
+                <input type="radio" checked={!fromCells} onChange={() => setFromCells(false)} /> Items I type
+              </label>
+              <label>
+                <input type="radio" checked={fromCells} onChange={() => setFromCells(true)} /> The values in cells
+              </label>
+            </div>
+            {fromCells ? (
+              <input value={source} onChange={(e) => setSource(e.target.value)} placeholder="Like G1:G10 or Lists!A1:A20" aria-label="Cells with the choices" required />
+            ) : (
+              <textarea value={items} onChange={(e) => setItems(e.target.value)} placeholder={"One per line, or separated by commas"} aria-label="Choices" rows={4} required />
+            )}
+          </>
+        ) : (
+          <div className="row-fields">
+            <select value={op} onChange={(e) => setOp(e.target.value as Compare)} aria-label="Comparison">
+              {COMPARES.map(([c, n]) => (
+                <option key={c} value={c}>
+                  {n}
+                </option>
+              ))}
+            </select>
+            <input type={type === "date" ? "date" : "text"} value={value} onChange={(e) => setValue(e.target.value)} placeholder={type === "text_length" ? "Characters" : "Value"} aria-label="Value" required />
+            {two(op) && <input type={type === "date" ? "date" : "text"} value={value2} onChange={(e) => setValue2(e.target.value)} placeholder="and" aria-label="Second value" required />}
+          </div>
+        )}
+        <div className="row-fields small">
+          <label>
+            <input type="radio" checked={reject} onChange={() => setReject(true)} /> Refuse anything else
+          </label>
+          <label>
+            <input type="radio" checked={!reject} onChange={() => setReject(false)} /> Allow it, but mark it
+          </label>
+        </div>
+        <label className="field">
+          <span className="field-label">Message when it doesn't fit (optional)</span>
+          <input value={message} onChange={(e) => setMessage(e.target.value)} maxLength={200} />
+        </label>
+        <div className="head-actions">
+          <button className="primary" type="submit">
+            Add rule
+          </button>
+          <button className="secondary" type="button" onClick={onClose}>
+            Done
+          </button>
+        </div>
+      </form>
+    </Dialog>
+  );
+}
+
+/** A small picker under a toolbar button: colors, or none. */
+export function ColorMenu({ x, y, label, onPick, onClose }: { x: number; y: number; label: string; onPick: (c: string | null) => void; onClose: () => void }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const close = (e: MouseEvent | KeyboardEvent) => {
+      if (e instanceof KeyboardEvent ? e.key === "Escape" : !ref.current?.contains(e.target as Node)) onClose();
+    };
+    addEventListener("mousedown", close);
+    addEventListener("keydown", close);
+    return () => {
+      removeEventListener("mousedown", close);
+      removeEventListener("keydown", close);
+    };
+  }, [onClose]);
+  return (
+    <div className="ctx-menu color-menu" role="dialog" aria-label={label} ref={ref} style={{ left: Math.min(x, innerWidth - 230), top: y }}>
+      <span className="swatches">
+        {[...SWATCHES, ...LIGHT].map((c) => (
+          <button type="button" key={c} className="swatch" style={{ background: c }} aria-label={c} title={c} onClick={() => (onPick(c), onClose())} />
+        ))}
+      </span>
+      <button onClick={() => (onPick(null), onClose())}>None</button>
+    </div>
+  );
+}
+
+/** A list rule's dropdown on its cell: pick one of the choices. */
+export function PickList({ x, y, items, current, onPick, onClose }: { x: number; y: number; items: string[]; current: string; onPick: (v: string) => void; onClose: () => void }) {
+  return (
+    <ContextMenu
+      x={x}
+      y={y}
+      onClose={onClose}
+      items={items.length ? items.map((i) => ({ label: i === current ? `✓ ${i}` : i, run: () => onPick(i) })) : [{ label: "No choices yet", run: () => {}, disabled: true }]}
+    />
+  );
+}
+
+const LIGHT = ["#fde2e1", "#fde7d9", "#fff3c4", "#d9f2e6", "#dbe9fb", "#e6e1fb", "#f1f1f1", "#bdbdbd"];
 
 function Swatches({ value, onChange }: { value: string; onChange: (v: string) => void }) {
   return (

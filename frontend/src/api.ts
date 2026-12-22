@@ -87,6 +87,9 @@ export class Api {
   create = (title = "Untitled") => this.request<Workbook>("/api/workbooks", { method: "POST", body: JSON.stringify({ title }) });
   edit = (id: string, ops: Op[], extra: { title?: string; client?: string } = {}) =>
     this.request<Workbook>(`/api/workbooks/${id}`, { method: "PATCH", body: JSON.stringify({ ops, ...extra }) });
+  /** An edit answered with only what changed (see applyDelta). */
+  editDelta = (id: string, ops: Op[], extra: { title?: string; client?: string } = {}) =>
+    this.request<Delta>(`/api/workbooks/${id}`, { method: "PATCH", body: JSON.stringify({ ops, ...extra, delta: true }) });
   trash = (id: string) => this.request<void>(`/api/workbooks/${id}`, { method: "DELETE" });
   untrash = (id: string) => this.request<Workbook>(`/api/workbooks/${id}/restore`, { method: "POST" });
   purge = (id: string) => this.request<void>(`/api/workbooks/${id}?forever=true`, { method: "DELETE" });
@@ -134,8 +137,20 @@ export type WorkbookSummary = {
   role?: "owner" | "editor" | "viewer";
 };
 
-export type Style = { b?: boolean; i?: boolean; align?: "left" | "center" | "right"; nf?: NumberFormat };
-export type NumberFormat = "general" | "number" | "integer" | "percent" | "currency" | "date" | "text";
+export type BorderLine = "thin" | "medium" | "thick" | "dashed" | "dotted" | "double";
+export type Borders = Partial<Record<"t" | "r" | "b" | "l", BorderLine | null>>;
+export type Style = {
+  b?: boolean;
+  i?: boolean;
+  align?: "left" | "center" | "right";
+  nf?: NumberFormat;
+  fmt?: string;
+  bg?: string | null;
+  color?: string | null;
+  bd?: Borders | null;
+  bdc?: string | null;
+};
+export type NumberFormat = "general" | "number" | "integer" | "percent" | "currency" | "date" | "text" | "custom";
 
 export type Sheet = {
   id: string;
@@ -150,12 +165,28 @@ export type Sheet = {
   filter: Filter | null;
   cf: CfRule[];
   charts: Chart[];
+  validation?: ValidationRule[];
+};
+
+export type Compare = "greater" | "less" | "greater_equal" | "less_equal" | "equal" | "not_equal" | "between" | "not_between";
+export type ValidationType = "list" | "number" | "whole" | "date" | "text_length";
+export type ValidationRule = {
+  id: string;
+  range: string;
+  type: ValidationType;
+  items?: string[];
+  source?: string;
+  op?: Compare;
+  value?: string | number;
+  value2?: string | number;
+  reject: boolean;
+  message?: string;
 };
 
 export type Criterion = { values?: string[]; contains?: string; op?: ">" | "<" | ">=" | "<=" | "=" | "<>"; value?: string | number };
 export type Filter = { range: string; criteria: Record<string, Criterion> };
 
-export type CfType = "greater" | "less" | "between" | "equal" | "text_contains" | "blank" | "not_blank" | "color_scale";
+export type CfType = Compare | "text_contains" | "blank" | "not_blank" | "color_scale";
 export type CfRule = {
   id: string;
   range: string;
@@ -186,7 +217,55 @@ export type Value = string | number | boolean | null;
 export type Workbook = Omit<WorkbookSummary, "preview"> & {
   data: { sheets: Sheet[] };
   values: Record<string, Record<string, Value>>;
+  left_out?: string[];
 };
+
+/** An edit's answer when only what changed is asked for: sheets send their changed cells and
+ * styles (or the whole sheet), values only those that changed (or all of them). */
+export type SheetPatch = { id: string; whole?: Sheet; cells?: Record<string, string | null>; styles?: Record<string, Style | null> };
+export type Delta = Omit<Workbook, "data" | "values"> & {
+  values?: Workbook["values"];
+  delta: { base: number; order: string[]; sheets: SheetPatch[]; values?: Record<string, Record<string, Value>> };
+};
+
+/** ``current`` moved forward by a delta, or null when it doesn't start from ``current``. */
+export function applyDelta(current: Workbook, d: Delta): Workbook | null {
+  if (current.version !== d.delta.base) return null;
+  const byId = new Map(current.data.sheets.map((s) => [s.id, s]));
+  const sheets: Sheet[] = [];
+  for (const p of d.delta.sheets) {
+    if (p.whole) {
+      sheets.push(p.whole);
+      continue;
+    }
+    const old = byId.get(p.id);
+    if (!old) return null;
+    const next = { ...old, cells: { ...old.cells }, styles: { ...old.styles } };
+    for (const [a, v] of Object.entries(p.cells ?? {})) {
+      if (v === null) delete next.cells[a];
+      else next.cells[a] = v;
+    }
+    for (const [a, st] of Object.entries(p.styles ?? {})) {
+      if (st === null) delete next.styles[a];
+      else next.styles[a] = st;
+    }
+    sheets.push(next);
+  }
+  let values = d.values;
+  if (!values) {
+    values = {};
+    for (const id of d.delta.order) {
+      const v = { ...(current.values[id] ?? {}) };
+      for (const [a, x] of Object.entries(d.delta.values?.[id] ?? {})) {
+        if (x === null) delete v[a];
+        else v[a] = x;
+      }
+      values[id] = v;
+    }
+  }
+  const { delta: _delta, values: _values, ...meta } = d;
+  return { ...current, ...meta, data: { sheets }, values };
+}
 
 export type Op =
   | { op: "set"; sheet: string; cells: Record<string, string | null> }
@@ -208,7 +287,10 @@ export type Op =
   | { op: "clear_cf"; sheet: string; range?: string }
   | { op: "add_chart"; sheet: string; chart: Partial<Chart> }
   | { op: "update_chart"; sheet: string; id: string; chart: Partial<Chart> }
-  | { op: "delete_chart"; sheet: string; id: string };
+  | { op: "delete_chart"; sheet: string; id: string }
+  | { op: "add_validation"; sheet: string; rule: Partial<ValidationRule> }
+  | { op: "delete_validation"; sheet: string; id: string }
+  | { op: "clear_validation"; sheet: string; range?: string };
 
 export type Revision = {
   id: string;

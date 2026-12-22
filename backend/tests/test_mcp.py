@@ -14,6 +14,7 @@ def test_protocol(client, mcp):
                           "insert_rows", "delete_rows", "insert_columns", "delete_columns",
                           "sort_range", "set_filter", "clear_filter", "freeze_panes", "merge_cells",
                           "add_conditional_format", "clear_conditional_formats", "add_chart",
+                          "add_validation", "clear_validation",
                           "list_charts", "delete_chart"}  # fmt: skip
     assert tools["read_sheet"]["annotations"]["readOnlyHint"] is True
     assert tools["calculate"]["annotations"]["readOnlyHint"] is True
@@ -109,3 +110,44 @@ def test_mistakes_come_back_as_advice(client, mcp):
     for tool, args, advice in cases:
         text, err = mcp.call(tool, **args)
         assert err and advice in text, (tool, args, text)
+
+
+def test_amy_limits_input_formats_and_draws_borders(client, mcp):
+    _, err = mcp.call("create_workbook", title="Orders", sheets=[{
+        "name": "Orders", "rows": [["Item", "Qty", "Status", "Weight"], ["Pens", 3, "Open", 2.5]]},
+        {"name": "Lists", "rows": [["Open"], ["Shipped"], ["Late"]]}])  # fmt: skip
+    assert not err
+    text, err = mcp.call("add_validation", workbook="Orders", sheet="Orders", range="C2:C50",
+                         type="list", source="Lists!A1:A3")  # fmt: skip
+    assert not err and "one of: Open, Shipped, Late" in text and "refused" in text
+    text, err = mcp.call("add_validation", workbook="Orders", sheet="Orders", range="B2:B50",
+                         type="whole", op="greater", value=0, reject=False)  # fmt: skip
+    assert not err and "flagged" in text
+    text, err = mcp.call("set_cells", workbook="Orders", sheet="Orders", cells={"C3": "Lost"})
+    assert err and "C3 takes one of: Open, Shipped, Late" in text
+    _, err = mcp.call(
+        "set_cells", workbook="Orders", sheet="Orders", cells={"C3": "late", "B3": "-1"}
+    )
+    assert not err
+    _, err = mcp.call("format_cells", workbook="Orders", sheet="Orders", range="D2",
+                      number_format='0.0 "kg"', background="#fff3c4")  # fmt: skip
+    assert not err
+    _, err = mcp.call("format_cells", workbook="Orders", sheet="Orders", range="A1:D2",
+                      borders="outer", border_line="medium")  # fmt: skip
+    assert not err
+    text, _ = mcp.call("read_sheet", workbook="Orders", sheet="Orders")
+    assert "2.5 kg" in text
+    assert "C2:C50 takes one of: Open, Shipped, Late (refuses anything else)" in text
+    assert "B2:B50 takes a whole number more than 0 (flags anything else)" in text
+    wb = client.get("/api/workbooks", headers={"Authorization": "Bearer test-key"}).json()
+    wb_id = next(w["id"] for w in (wb if isinstance(wb, list) else wb["workbooks"]))
+    data = client.get(
+        f"/api/workbooks/{wb_id}", headers={"Authorization": "Bearer test-key"}
+    ).json()
+    styles = data["data"]["sheets"][0]["styles"]
+    assert styles["A1"]["bd"] == {"t": "medium", "l": "medium"}
+    assert styles["D2"] == {"nf": "custom", "fmt": '0.0 "kg"', "bg": "#fff3c4",
+                            "bd": {"r": "medium", "b": "medium"}}  # fmt: skip
+    _, err = mcp.call("clear_validation", workbook="Orders", sheet="Orders", range="C2")
+    _, err = mcp.call("set_cells", workbook="Orders", sheet="Orders", cells={"C3": "Lost"})
+    assert not err

@@ -9,15 +9,23 @@ calculates with your workbooks. Every change, yours or Amy's, is kept in the wor
 
 - **Grid**: type values or formulas, select ranges with mouse or Shift+arrows, copy and paste
   (to and from Excel or Google Sheets; formulas pasted here shift their references like in any
-  spreadsheet, `$` pins them), undo/redo, bold/italic, alignment, number formats (number,
-  whole, percent, currency, date, text), column widths, several sheets per workbook. Selection
-  sum, average and count at the bottom.
+  spreadsheet, `$` pins them), undo/redo, bold/italic, alignment, fill and text colors,
+  borders (all, outside, thick outside, inside, one edge, double bottom), number formats
+  (number, whole, percent, currency, date, text, or any Excel pattern such as `#,##0.0 "kg"`,
+  `0.0%`, `d mmm yyyy`, `h:mm AM/PM` or `#,##0;(#,##0)`), column widths, several sheets per
+  workbook. Selection sum, average and count at the bottom.
+- **Validation**: limit what a range takes: a dropdown list (typed items, or the values in a
+  range, even on another sheet), numbers, whole numbers, dates or a text length, compared with
+  more/less than, at least/most, (not) equal, (not) between. Other input is refused (from the
+  grid and from Amy) or, if you choose, allowed and marked with a red corner.
 - **Formulas**, computed on the server so Amy and exports always see what you see: arithmetic,
   comparisons, `&`, ranges (`A1:B9`), other sheets (`Data!A1`, `'My data'!A1`) and
   `SUM AVERAGE MEDIAN MIN MAX COUNT COUNTA COUNTBLANK PRODUCT ROUND ROUNDUP ROUNDDOWN INT MOD ABS
   SQRT POWER IF IFERROR AND OR NOT ISBLANK ISNUMBER ISTEXT ISERROR SUMIF COUNTIF AVERAGEIF VLOOKUP
   HLOOKUP XLOOKUP INDEX MATCH CONCAT TEXTJOIN LEN LEFT RIGHT MID UPPER LOWER PROPER TRIM TODAY NOW
   DATE YEAR MONTH DAY`. Errors show as `#DIV/0!`, `#REF!`, `#NAME?`... with a hint on hover.
+  After an edit only the cells that depend on it are computed again (`app/calc.py`), and the
+  grid gets back only what changed, so big workbooks stay quick.
 - **Rows and columns**: insert and delete them (right-click a cell or a header); every
   formula that points past them follows, on every sheet, and references to deleted cells become
   `#REF!`, as in Excel.
@@ -25,8 +33,8 @@ calculates with your workbooks. Every change, yours or Amy's, is kept in the wor
   header (pick values, "contains", or a condition like > 100). Filters only hide rows in the
   grid; the data stays as it is.
 - **Freeze panes** (top rows, left columns), **merged cells**, and **conditional formatting**
-  (greater, less, between, equal, text contains, empty, not empty, color scale). All three
-  survive the trip to and from Excel.
+  (greater, less, at least, at most, (not) equal, (not) between, text contains, empty, not
+  empty, color scale).
 - **Charts** from a range: columns, bars, stacked, line, area, pie, scatter. They float over
   the grid (drag to move, drag the corner to resize) and redraw when the data changes.
 - **AI in the grid** (with the AI Platform connected): ask about the data or the selection,
@@ -35,15 +43,19 @@ calculates with your workbooks. Every change, yours or Amy's, is kept in the wor
 - **Live**: when Amy changes a workbook you have open, it updates in place. Edits are small
   operations on the latest version, so you and Amy can work at once.
 - **History**: every version, who made it; restore any of them.
-- **Import** Excel (.xlsx: values, formulas, bold/italic, alignment, number formats, widths) and
-  CSV/TSV; **export** Excel (formulas kept) or a sheet as CSV.
+- **Import and export Excel** (.xlsx) with everything above both ways, as Excel's own:
+  values and formulas, styles, colors, borders, number formats, widths, merges, frozen panes,
+  the filter's range, conditional formats (in the same order of precedence), validation and
+  charts (checked in Microsoft Excel). An import says what it left out (data bars, icon sets,
+  formula rules...). CSV/TSV import, and a sheet as CSV.
 - **Amy's tools (MCP)** at `/mcp`: `list_workbooks`, `read_sheet` (a grid of computed values
   with column letters and row numbers, plus the formulas), `create_workbook`, `write_cells`
   (a block of rows), `set_cells`, `clear_range`, `format_cells`, `add_sheet`, `rename_sheet`,
   `delete_sheet`, `rename_workbook`, `calculate` (work out a formula without writing it),
   `insert_rows`, `delete_rows`, `insert_columns`, `delete_columns`, `sort_range`, `set_filter`,
   `clear_filter`, `freeze_panes`, `merge_cells`, `add_conditional_format`,
-  `clear_conditional_formats`, `add_chart`, `list_charts`, `delete_chart` and `delete_workbook`
+  `clear_conditional_formats`, `add_validation`, `clear_validation`, `add_chart`, `list_charts`,
+  `delete_chart` and `delete_workbook`
   (asks first).
 
 ## Sharing, phones and customizing (v0.6)
@@ -112,7 +124,7 @@ All under `/api`, with `Authorization: Bearer <key>`:
 |---|---|---|
 | GET/POST | `/api/workbooks` | List (`?q=` searches, `?trash=true`) or create (`{title}`). |
 | GET | `/api/workbooks/{id}` | The workbook (`data`: sheets with typed cells, styles, widths) and every cell's computed `values`. |
-| PATCH | `/api/workbooks/{id}` | `{ops: [...], title?}`: `set`, `style`, `width`, `grow`, `add_sheet`, `rename_sheet`, `delete_sheet`, `move_sheet`, `insert_rows`, `delete_rows`, `insert_cols`, `delete_cols`, `sort`, `set_filter`, `clear_filter`, `freeze`, `merge`, `unmerge`, `add_cf`, `delete_cf`, `clear_cf`, `add_chart`, `update_chart`, `delete_chart` (see `app/book.py`). Returns the workbook with values. |
+| PATCH | `/api/workbooks/{id}` | `{ops: [...], title?}`: `set`, `style`, `width`, `grow`, `add_sheet`, `rename_sheet`, `delete_sheet`, `move_sheet`, `insert_rows`, `delete_rows`, `insert_cols`, `delete_cols`, `sort`, `set_filter`, `clear_filter`, `freeze`, `merge`, `unmerge`, `add_cf`, `delete_cf`, `clear_cf`, `add_validation`, `delete_validation`, `clear_validation`, `add_chart`, `update_chart`, `delete_chart` (see `app/book.py`). Returns the workbook with values; with `delta: true`, only what changed (see `applyDelta` in `frontend/src/api.ts`). |
 | DELETE | `/api/workbooks/{id}` | Move to trash (`?forever=true` from the trash). |
 | POST | `/api/workbooks/{id}/restore` | Take it out of the trash. |
 | GET | `/api/workbooks/{id}/revisions[/{rev}]` | History; one version with its values. |

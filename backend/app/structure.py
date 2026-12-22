@@ -1,6 +1,6 @@
 """Changes to a sheet's shape: inserting and deleting rows and columns (with every formula
 that points at them rewritten), sorting, and the sheet's extras that sit on ranges (merged
-cells, conditional formats, charts, the filter).
+cells, conditional formats, validation rules, charts, the filter).
 
 References are rewritten the way other spreadsheets do it:
 
@@ -193,14 +193,20 @@ def shift_sheet(data: dict, sheet: dict, axis: str, at: int, count: int, delete:
                 s["cells"][a] = rewrite_for_shift(
                     v, s["name"], sheet["name"], axis, at, count, delete
                 )
+        for rule in s.get("validation", []):
+            if "source" in rule:
+                moved = rewrite_for_shift("=" + rule["source"], s["name"], sheet["name"], axis,
+                                          at, count, delete)  # fmt: skip
+                rule["source"] = moved[1:]
     sheet["merges"] = [range_text(r) for m in sheet.get("merges", [])
                        if (r := shift_range(parse_range_text(m), axis, at, count, delete))]  # fmt: skip
-    keep = []
-    for rule in sheet.get("cf", []):
-        r = shift_range(parse_range_text(rule["range"]), axis, at, count, delete)
-        if r:
-            keep.append({**rule, "range": range_text(r)})
-    sheet["cf"] = keep
+    for part in ("cf", "validation"):
+        keep = []
+        for rule in sheet.get(part, []):
+            r = shift_range(parse_range_text(rule["range"]), axis, at, count, delete)
+            if r and "#REF!" not in rule.get("source", ""):
+                keep.append({**rule, "range": range_text(r)})
+        sheet[part] = keep
     charts = []
     for ch in sheet.get("charts", []):
         r = shift_range(parse_range_text(ch["range"]), axis, at, count, delete)

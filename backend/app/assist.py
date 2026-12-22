@@ -11,7 +11,7 @@ import re
 
 from amy_common.ai import AIClient, AIError
 
-from app import book
+from app import book, calc
 from app.db import Database
 from app.formulas import Err, addr, col_name
 from app.structure import parse_range_text
@@ -60,7 +60,7 @@ def table(sheet: dict, values: dict, rng: tuple[int, int, int, int] | None) -> s
 async def ask(
     ai: AIClient, db: Database, wb: dict, sheet: dict, rng_text: str | None, question: str
 ) -> str:
-    values = book.values(wb["data"])[sheet["id"]]
+    values = calc.values(wb)[sheet["id"]]
     rng = parse_range_text(rng_text) if rng_text else None
     used = book.used_range(sheet)
     context = f'Sheet "{sheet["name"]}" of workbook "{wb["title"]}".\n\n'
@@ -76,7 +76,7 @@ async def explain(ai: AIClient, db: Database, wb: dict, sheet: dict, cell: str) 
     raw = sheet["cells"].get(cell.upper(), "")
     if not raw.startswith("="):
         raise AIError(f"{cell.upper()} doesn't hold a formula.")
-    values = book.values(wb["data"])[sheet["id"]]
+    values = calc.values(wb)[sheet["id"]]
     value = book.shown(values.get(cell.upper()), sheet["styles"].get(cell.upper()))
     prompt = (
         f"Explain the formula in {cell.upper()}: {raw}\nIt currently shows: {value}\n\n"
@@ -97,7 +97,7 @@ async def fill(ai: AIClient, db: Database, wb: dict, sheet: dict, rng_text: str,
     top, col, bottom, _ = rng
     if bottom - top + 1 > MAX_FILL_ROWS:
         raise AIError(f"Fill at most {MAX_FILL_ROWS} rows at a time.")
-    values = book.values(wb["data"])[sheet["id"]]
+    values = calc.values(wb)[sheet["id"]]
     used = book.used_range(sheet) or rng
     header_row = used[0] if used[0] < top else None
     cols = [c for c in range(used[1], used[3] + 1) if c != col]

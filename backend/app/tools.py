@@ -12,7 +12,7 @@ from amy_common import charts
 from amy_common.identity import AccessError, current
 from amy_common.mcp import McpTool, ToolFailed
 
-from app import book, structure
+from app import book, calc, numfmt, structure
 from app.book import BookError
 from app.formulas import Err, Workbook, addr, col_name, parse_ref
 from app.service import Workbooks
@@ -108,7 +108,7 @@ def tools(books: Workbooks, sharing=None) -> list[McpTool]:
     def results(saved: dict, sheet_id: str, cells: dict) -> str:
         """The computed values of the formulas just written, and any errors."""
         sheet = next(s for s in saved["data"]["sheets"] if s["id"] == sheet_id)
-        vals = book.values(saved["data"])[sheet_id]
+        vals = calc.values(saved)[sheet_id]
         formulas = [a for a, v in cells.items() if v and str(v).startswith("=")]
         errors = [a for a in cells if isinstance(vals.get(a), Err)]
         out = []
@@ -164,11 +164,15 @@ def tools(books: Workbooks, sharing=None) -> list[McpTool]:
         if sheet["merges"]:
             extras.append("merged: " + ", ".join(sheet["merges"][:20]))
         if sheet["filter"]:
-            hidden = structure.hidden_rows(sheet, book.values(wb["data"])[sheet["id"]])
+            hidden = structure.hidden_rows(sheet, calc.values(wb)[sheet["id"]])
             extras.append(f"filter on {sheet['filter']['range']} hides {len(hidden)} row(s) in the grid "
                           "(all rows are shown here)")  # fmt: skip
         if sheet["cf"]:
             extras.append(f"{len(sheet['cf'])} conditional format(s)")
+        for rule in sheet["validation"][:20]:
+            items = book.list_items(wb["data"], sheet, rule) if rule["type"] == "list" else None
+            how = "refuses anything else" if rule["reject"] else "flags anything else"
+            extras.append(f"{rule['range']} takes {book.describe_rule(rule, items)} ({how})")
         if sheet["charts"]:
             extras.append(
                 "charts: "
@@ -185,7 +189,7 @@ def tools(books: Workbooks, sharing=None) -> list[McpTool]:
             bottom = top + max(1, READ_CELLS // width) - 1
             cut = (f"\n\n[…more rows below {bottom + 1}. Read further with range, e.g. "
                    f"{addr(bottom + 1, left)}:{addr(min(bottom + 200, rng[2]), right)}.]")  # fmt: skip
-        vals = book.values(wb["data"])[sheet["id"]]
+        vals = calc.values(wb)[sheet["id"]]
         cols = [col_name(c) for c in range(left, right + 1)]
         lines = ["| | " + " | ".join(cols) + " |", "|---" * (len(cols) + 1) + "|"]
         formulas = []
@@ -321,14 +325,37 @@ def tools(books: Workbooks, sharing=None) -> list[McpTool]:
                 raise ToolFailed("align is left, center or right.")
             style["align"] = args["align"]
         if args.get("number_format"):
-            if args["number_format"] not in book.FORMATS:
-                raise ToolFailed("number_format is one of: " + ", ".join(book.FORMATS) + ".")
-            style["nf"] = args["number_format"]
+            nf = str(args["number_format"]).strip()
+            if nf in book.FORMATS and nf != "custom":
+                style["nf"] = nf
+            elif numfmt.valid(nf):
+                style["nf"], style["fmt"] = "custom", nf[:100]
+            else:
+                raise ToolFailed(
+                    "number_format is one of: "
+                    + ", ".join(book.FORMATS[:-1])
+                    + ', or an Excel pattern like #,##0.0 "kg" (words in quotes).'
+                )
+        for key, name in (("bg", "background"), ("color", "text_color")):
+            if name in args:
+                if args[name] and not book.HEX.match(str(args[name])):
+                    raise ToolFailed(f"{name} is a color like #1baf7a (or empty to remove it).")
+                style[key] = str(args[name]).lower() if args[name] else None
         ops: list[dict] = []
         if style:
             cells = {
                 addr(r, c): style for r in range(top, bottom + 1) for c in range(left, right + 1)
             }
+            ops.append({"op": "style", "sheet": sheet["id"], "cells": cells})
+        if args.get("borders"):
+            color = args.get("border_color")
+            if color and not book.HEX.match(str(color)):
+                raise ToolFailed("border_color is a color like #000000.")
+            try:
+                cells = book.border_styles(rng, args["borders"], args.get("border_line") or "thin",
+                                           str(color).lower() if color else None)  # fmt: skip
+            except BookError as exc:
+                raise ToolFailed(str(exc)) from exc
             ops.append({"op": "style", "sheet": sheet["id"], "cells": cells})
         if args.get("column_width"):
             for c in range(left, right + 1):
@@ -336,7 +363,8 @@ def tools(books: Workbooks, sharing=None) -> list[McpTool]:
                             "px": int(args["column_width"])})  # fmt: skip
         if not ops:
             raise ToolFailed(
-                "Say what to change: bold, italic, align, number_format or column_width."
+                "Say what to change: bold, italic, align, number_format, background, text_color, "
+                "borders or column_width."
             )
         edit(wb, ops, f"Formatted {rng_text.upper()}")
         return f'Formatted {rng_text.upper()} in "{sheet["name"]}".'
@@ -450,7 +478,7 @@ def tools(books: Workbooks, sharing=None) -> list[McpTool]:
         saved = edit(wb, [{"op": "set_filter", "sheet": sheet["id"], "range": args.get("range"),
                            "criteria": crit}], "Set a filter")  # fmt: skip
         s2 = next(x for x in saved["data"]["sheets"] if x["id"] == sheet["id"])
-        hidden = structure.hidden_rows(s2, book.values(saved["data"])[sheet["id"]])
+        hidden = structure.hidden_rows(s2, calc.values(saved)[sheet["id"]])
         return (f"Filter set on {s2['filter']['range']}: the grid hides {len(hidden)} row(s). "
                 "The data is unchanged; read_sheet still shows every row.")  # fmt: skip
 
@@ -504,6 +532,37 @@ def tools(books: Workbooks, sharing=None) -> list[McpTool]:
         )
         return f"Added a {args.get('type')} rule on {str(args.get('range')).upper()}."
 
+    async def add_validation(args: dict) -> str:
+        wb = get(args)
+        sheet = sheet_of(wb, args)
+        rule = {k: args[k] for k in ("range", "type", "items", "source", "op", "value", "value2",
+                                     "reject", "message") if k in args}  # fmt: skip
+        edit(
+            wb,
+            [{"op": "add_validation", "sheet": sheet["id"], "rule": rule}],
+            f"Validation on {args.get('range')}",
+        )
+        saved = get(args)
+        added = sheet_of(saved, args)["validation"][-1]
+        items = book.list_items(saved["data"], sheet_of(saved, args), added)
+        how = "refused" if added["reject"] else "flagged"
+        return (
+            f"{added['range']} now takes {book.describe_rule(added, items)}; "
+            f"anything else typed there is {how}."
+        )
+
+    async def clear_validation(args: dict) -> str:
+        wb = get(args)
+        sheet = sheet_of(wb, args)
+        edit(
+            wb,
+            [{"op": "clear_validation", "sheet": sheet["id"], "range": args.get("range")}],
+            "Cleared validation",
+        )
+        return "Cleared validation" + (
+            f" on {args['range'].upper()}." if args.get("range") else "."
+        )
+
     async def clear_conditional_formats(args: dict) -> str:
         wb = get(args)
         sheet = sheet_of(wb, args)
@@ -530,7 +589,7 @@ def tools(books: Workbooks, sharing=None) -> list[McpTool]:
         spec = next(c for c in s2["charts"] if c["id"] == cid)
         from app import sheetcharts
 
-        labels, series = sheetcharts.data(spec, book.values(saved["data"])[sheet["id"]])
+        labels, series = sheetcharts.data(spec, calc.values(saved)[sheet["id"]])
         what = ", ".join(x["name"] for x in series[:8]) or "no numbers yet"
         return (f'Added a {spec["type"]} chart (id {cid}) at {spec["anchor"]} on "{sheet["name"]}", '
                 f"from {spec['range']}: {len(labels)} label(s), series {what}. It redraws when the data changes.")  # fmt: skip
@@ -678,9 +737,9 @@ def tools(books: Workbooks, sharing=None) -> list[McpTool]:
         McpTool(
             "add_conditional_format",
             "Highlight cells",
-            "Color cells by a rule: greater, less, between "
-            "(value, value2), equal, text_contains, blank, not_blank, or color_scale (low and high "
-            "colors from the smallest to the largest number).",
+            "Color cells by a rule: greater, less, greater_equal, less_equal, equal, not_equal, "
+            "between or not_between (value, value2), text_contains, blank, not_blank, or "
+            "color_scale (low and high colors from the smallest to the largest number).",
             add_conditional_format,
             {
                 "workbook": WB,
@@ -696,6 +755,37 @@ def tools(books: Workbooks, sharing=None) -> list[McpTool]:
                 "high": color,
             },
             ["workbook", "range", "type"],
+        ),
+        McpTool(
+            "add_validation",
+            "Limit what cells take",
+            "Make a range take only some input: a dropdown list (items, or source: a range "
+            "like Lists!A1:A9 whose values are the choices), number, whole, date (YYYY-MM-DD) or "
+            "text_length compared with op and value (value2 for between). reject (default true) "
+            "refuses anything else; false only flags it. message is what people see instead.",
+            add_validation,
+            {
+                "workbook": WB,
+                "sheet": SHEET,
+                "range": rng,
+                "type": {"type": "string", "enum": list(book.DV_TYPES)},
+                "items": {"type": "array", "items": {"type": "string"}},
+                "source": {"type": "string"},
+                "op": {"type": "string", "enum": list(book.COMPARE)},
+                "value": {},
+                "value2": {},
+                "reject": {"type": "boolean"},
+                "message": {"type": "string"},
+            },
+            ["workbook", "range", "type"],
+        ),
+        McpTool(
+            "clear_validation",
+            "Stop limiting cells",
+            "Remove validation rules touching a range, or all of a sheet's.",
+            clear_validation,
+            {"workbook": WB, "sheet": SHEET, "range": rng},
+            ["workbook"],
         ),
         McpTool(
             "clear_conditional_formats",
@@ -784,11 +874,18 @@ def tools(books: Workbooks, sharing=None) -> list[McpTool]:
                 ["workbook", "range"]),
         McpTool("format_cells", "Format cells",
                 "Bold/italic, alignment, number format (number, integer, percent, currency, "
-                "date, text, general) or column width (px) for a range.", format_cells,
+                "date, text, general, or an Excel pattern like #,##0.0 \"kg\" or d mmm yyyy), "
+                "background and text colors, borders (all, outer, inner, top, bottom, left, "
+                "right or none; border_line thin, medium, thick, dashed, dotted or double) or "
+                "column width (px) for a range.", format_cells,
                 {"workbook": WB, "sheet": SHEET, "range": rng,
                  "bold": {"type": "boolean"}, "italic": {"type": "boolean"},
                  "align": {"type": "string", "enum": list(book.ALIGNS)},
-                 "number_format": {"type": "string", "enum": list(book.FORMATS)},
+                 "number_format": {"type": "string"},
+                 "background": color, "text_color": color,
+                 "borders": {"type": "string", "enum": list(book.BORDER_PLACES)},
+                 "border_line": {"type": "string", "enum": list(book.BORDERS)},
+                 "border_color": color,
                  "column_width": {"type": "integer"}},
                 ["workbook", "range"]),
         McpTool("add_sheet", "Add a sheet", "Add a sheet (tab), optionally with rows from A1.",

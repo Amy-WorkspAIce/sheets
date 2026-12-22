@@ -1,5 +1,6 @@
 
 import type { NumberFormat, Style, Value } from "./api";
+import { render } from "./numfmt";
 
 export function colName(index: number): string {
   let s = "";
@@ -42,9 +43,11 @@ export function* cellsIn(r: Rect): Generator<[number, number]> {
 
 const EPOCH = Date.UTC(1899, 11, 30);
 
-/** How a value shows in a cell, with its number format (the same rules as the server). */
-export function display(value: Value | undefined, nf?: NumberFormat): string {
+/** How a value shows in a cell, with its number format (the same rules as the server).
+ * A custom format is an Excel pattern (see numfmt.ts). */
+export function display(value: Value | undefined, nf?: NumberFormat, fmt?: string): string {
   if (value === null || value === undefined) return "";
+  if (nf === "custom" && fmt && !isError(value)) return render(value, fmt);
   if (typeof value === "boolean") return value ? "TRUE" : "FALSE";
   if (typeof value === "string") return value;
   switch (nf) {
