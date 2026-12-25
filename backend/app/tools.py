@@ -9,6 +9,7 @@ import time
 import uuid
 
 from amy_common import charts
+from amy_common.files import FileError, sort_rows
 from amy_common.identity import AccessError, current
 from amy_common.mcp import McpTool, ToolFailed
 
@@ -30,6 +31,18 @@ INSTRUCTIONS = (
 )
 
 READ_CELLS = 2500
+LIST_ORDER = {
+    "sort": {
+        "type": "string",
+        "enum": ["updated", "name", "updated_by"],
+        "description": "Order: updated (default, newest first), name, or updated_by",
+    },
+    "dir": {
+        "type": "string",
+        "enum": ["asc", "desc"],
+        "description": "Direction (optional; newest first and A to Z by default)",
+    },
+}
 WB = {"type": "string", "description": "The workbook's id or exact title"}
 SHEET = {"type": "string", "description": "Sheet name (optional; the first sheet if left out)"}
 ROWS = {
@@ -127,8 +140,16 @@ def tools(books: Workbooks, sharing=None) -> list[McpTool]:
 
     async def list_workbooks(args: dict) -> str:
         query = str(args.get("query") or "").strip()
-        found = books.db.search(query, limit=200) if query else books.db.list_workbooks(limit=500)
-        found = seen(found)[:25]
+        order = args.get("sort") or None
+        found = (
+            books.db.search(query, limit=200)
+            if query
+            else books.db.list_workbooks(limit=2000 if order else 500)
+        )
+        try:
+            found = sort_rows(seen(found), order, args.get("dir") or None)[:25]
+        except FileError as exc:
+            raise ToolFailed(str(exc)) from exc
         if not found:
             return "No workbooks match." if query else "There are no workbooks yet."
         return "\n".join(
@@ -840,9 +861,11 @@ def tools(books: Workbooks, sharing=None) -> list[McpTool]:
     ]
     return shape_tools + [
         McpTool("list_workbooks", "Find workbooks",
-                "List the user's spreadsheets, most recently changed first, or find them by "
-                "words in their title or cells.", list_workbooks,
-                {"query": {"type": "string", "description": "Words to look for (optional)"}},
+                "List the user's spreadsheets, most recently changed first (or sorted by name or "
+                "by who changed them last), or find them by words in their title or cells.",
+                list_workbooks,
+                {"query": {"type": "string", "description": "Words to look for (optional)"},
+                 **LIST_ORDER},
                 read_only=True),
         McpTool("read_sheet", "Read a sheet",
                 "Read a sheet's computed values as a grid (column letters, row numbers) and its "

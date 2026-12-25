@@ -81,8 +81,8 @@ export class Api {
   }
 
   system = () => this.request<SystemInfo>("/api/system");
-  workbooks = (q = "", trash = false) =>
-    this.request<WorkbookSummary[]>(`/api/workbooks?q=${encodeURIComponent(q)}${trash ? "&trash=true" : ""}`);
+  workbooks = (q = "", trash = false, order: Record<string, string> = {}) =>
+    this.request<WorkbookSummary[]>(`/api/workbooks?${new URLSearchParams({ q, ...(trash ? { trash: "true" } : {}), ...order })}`);
   workbook = (id: string) => this.request<Workbook>(`/api/workbooks/${id}`);
   create = (title = "Untitled") => this.request<Workbook>("/api/workbooks", { method: "POST", body: JSON.stringify({ title }) });
   edit = (id: string, ops: Op[], extra: { title?: string; client?: string } = {}) =>

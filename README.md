@@ -48,6 +48,9 @@ calculates with your workbooks. Every change, yours or Amy's, is kept in the wor
   the filter's range, conditional formats (in the same order of precedence), validation and
   charts (checked in Microsoft Excel). An import says what it left out (data bars, icon sets,
   formula rules...). CSV/TSV import, and a sheet as CSV.
+- **Sort the list** by last changed, name or who changed it last, either way, like Home's
+  Files page (`GET /api/workbooks?sort=&dir=`; `list_workbooks` takes them too). **Live**:
+  every tab of a browser shares one stream of changes, so many open tabs don't wait.
 - **Amy's tools (MCP)** at `/mcp`: `list_workbooks`, `read_sheet` (a grid of computed values
   with column letters and row numbers, plus the formulas), `create_workbook`, `write_cells`
   (a block of rows), `set_cells`, `clear_range`, `format_cells`, `add_sheet`, `rename_sheet`,

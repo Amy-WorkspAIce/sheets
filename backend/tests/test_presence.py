@@ -18,7 +18,7 @@ def test_presence_api_round_trip(client):
     assert client.post("/api/workbooks/nope/presence", json=spot, headers=AUTH).status_code == 404
 
 
-def test_presence_events_go_to_the_workbook_only_and_only_on_change():
+def test_presence_events_reach_the_shared_stream_only_on_change():
     events = Events()
     one, everyone = events.subscribe("wb1"), events.subscribe("*")
     p = Presence(events)
@@ -28,7 +28,12 @@ def test_presence_events_go_to_the_workbook_only_and_only_on_change():
     p.update("wb1", "t1", "ana", None)
     got = [one.get_nowait() for _ in range(one.qsize())]
     assert [e.get("range") for e in got] == ["A1", "A2", None]
-    assert got[-1]["gone"] and everyone.qsize() == 0
+    assert got[-1]["gone"]
+    assert [e.get("range") for e in [everyone.get_nowait() for _ in range(everyone.qsize())]] == [
+        "A1",
+        "A2",
+        None,
+    ]
 
 
 def test_presence_forgets_tabs_that_stop_checking_in(monkeypatch):

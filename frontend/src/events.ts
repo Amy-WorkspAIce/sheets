@@ -1,48 +1,24 @@
-import type { Api, ChangeEvent } from "./api";
+import { eventStream, fingerprint, sharedStream, type SharedStream } from "@amy-workspaice/suite/live";
+import { getApiKey, type Api, type ChangeEvent } from "./api";
+
+const streams = new WeakMap<Api, SharedStream<ChangeEvent>>();
+const LIST_EVENTS = new Set(["created", "changed", "deleted"]);
 
 /**
- * Follow change events (server-sent events over fetch, since EventSource can't send the API
- * key). Reconnects after a drop. Returns a function that stops following.
+ * Follow change events for one workbook, or for the workbook list with `null`. Every page and
+ * tab shares one stream of all changes (see @amy-workspaice/suite/live) and each follower picks
+ * out its own, so open tabs never use up the browser's six connections to Sheets.
  */
 export function follow(api: Api, workbook: string | null, onEvent: (e: ChangeEvent) => void): () => void {
-  let stopped = false;
-  let controller: AbortController | null = null;
-
-  async function run() {
-    while (!stopped) {
-      controller = new AbortController();
-      try {
-        const resp = await api.raw(`/api/events${workbook ? `?workbook=${workbook}` : ""}`, { signal: controller.signal });
-        const reader = resp.body!.pipeThrough(new TextDecoderStream()).getReader();
-        let buffer = "";
-        for (;;) {
-          const { value, done } = await reader.read();
-          if (done) break;
-          buffer += value;
-          let end: number;
-          while ((end = buffer.indexOf("\n\n")) >= 0) {
-            const chunk = buffer.slice(0, end);
-            buffer = buffer.slice(end + 2);
-            const data = chunk
-              .split("\n")
-              .filter((l) => l.startsWith("data:"))
-              .map((l) => l.slice(5).trim())
-              .join("\n");
-            if (data) {
-              try {
-                onEvent(JSON.parse(data));
-              } catch {}
-            }
-          }
-        }
-      } catch {}
-      if (!stopped) await new Promise((r) => setTimeout(r, 3000));
-    }
+  let stream = streams.get(api);
+  if (!stream) {
+    stream = sharedStream<ChangeEvent>(
+      `sheets:${fingerprint(getApiKey())}`,
+      eventStream((signal) => api.raw("/api/events", { signal })),
+    );
+    streams.set(api, stream);
   }
-
-  void run();
-  return () => {
-    stopped = true;
-    controller?.abort();
-  };
+  return stream.subscribe((e) => {
+    if (workbook ? e.workbook === workbook : LIST_EVENTS.has(e.type)) onEvent(e);
+  });
 }

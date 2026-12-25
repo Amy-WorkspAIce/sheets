@@ -7,6 +7,7 @@ import re
 from typing import Literal
 
 from amy_common.ai import AIError
+from amy_common.files import FileError, sort_rows
 from amy_common.identity import AccessError
 from amy_common.sharing import actor_of
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
@@ -83,12 +84,23 @@ class Edit(BaseModel):
 
 @router.get("/workbooks")
 async def list_workbooks(
-    request: Request, q: str = Query("", max_length=200), trash: bool = False
+    request: Request,
+    q: str = Query("", max_length=200),
+    trash: bool = False,
+    sort: str | None = None,
+    dir: str | None = None,
 ) -> list[dict]:
+    """Workbooks, newest first, or in the files API's order with ``sort`` and ``dir``
+    (updated, name, updated_by; asc or desc), the same as Home's Files page (AMY-212)."""
     db = _books(request).db
     if q.strip() and not trash:
-        return _visible(request, db.search(q, limit=200))
-    return _visible(request, db.list_workbooks(trash=trash))
+        rows = _visible(request, db.search(q, limit=200))
+    else:
+        rows = _visible(request, db.list_workbooks(trash=trash, limit=2000 if sort else 500))
+    try:
+        return sort_rows(rows, sort, dir)
+    except FileError as exc:
+        raise HTTPException(400, str(exc)) from exc
 
 
 @router.post("/workbooks", status_code=201)
@@ -362,8 +374,9 @@ async def ai_fill(request: Request, body: AiRequest) -> dict:
 @router.get("/events")
 async def events(request: Request, workbook: str | None = None) -> StreamingResponse:
     """Server-sent events: {"type": "created" | "changed" | "deleted", "workbook", "version",
-    "by", "client", "reshaped"} for one workbook, or for all of them; for one workbook also
-    {"type": "presence", "client", "name", "sheet", "range", "editing" | "gone"}."""
+    "by", "client", "reshaped"} and {"type": "presence", "client", "name", "sheet", "range",
+    "editing" | "gone"}, for one workbook or for every workbook the person can see. The browser
+    opens the all-workbooks stream once and shares it between tabs (AMY-213)."""
     hub = _books(request).events
     channel = workbook or ALL
     if workbook:

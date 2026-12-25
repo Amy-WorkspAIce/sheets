@@ -145,3 +145,21 @@ def test_csv_import_and_bad_files(client):
     assert bad.status_code == 400 and "Excel" in bad.json()["detail"]
     assert client.post("/api/import", headers=AUTH,
                        files={"file": ("x.pdf", b"%PDF", "a/b")}).status_code == 400  # fmt: skip
+
+
+def test_the_workbook_list_sorts_like_home(client, mcp):
+    for title in ("banana", "Apple", "cherry"):
+        client.post("/api/workbooks", json={"title": title}, headers=AUTH)
+
+    def titles(q):
+        return [w["title"] for w in client.get(f"/api/workbooks?{q}", headers=AUTH).json()]
+
+    assert titles("") == ["cherry", "Apple", "banana"]
+    assert titles("sort=name") == ["Apple", "banana", "cherry"]
+    assert titles("sort=name&dir=desc") == ["cherry", "banana", "Apple"]
+    assert titles("sort=updated&dir=asc") == ["banana", "Apple", "cherry"]
+    assert client.get("/api/workbooks?sort=colour", headers=AUTH).status_code == 400
+    text, err = mcp.call("list_workbooks", sort="name")
+    assert not err and text.index('"Apple"') < text.index('"banana"') < text.index('"cherry"')
+    _, err = mcp.call("list_workbooks", sort="colour")
+    assert err

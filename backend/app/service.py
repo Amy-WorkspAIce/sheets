@@ -16,8 +16,8 @@ class Events:
     def __init__(self):
         self.queues: dict[str, set[asyncio.Queue]] = defaultdict(set)
 
-    def publish(self, wb_id: str, event: dict, everyone: bool = True) -> None:
-        for channel in (wb_id, ALL) if everyone else (wb_id,):
+    def publish(self, wb_id: str, event: dict) -> None:
+        for channel in (wb_id, ALL):
             for q in list(self.queues.get(channel, ())):
                 if not q.full():
                     q.put_nowait({"workbook": wb_id, **event})
@@ -48,7 +48,7 @@ class Presence:
         here = self.open.get(wb_id, {})
         for client in [c for c, p in here.items() if now - p["seen"] > self.TTL]:
             here.pop(client)
-            self.events.publish(wb_id, {"type": "presence", "client": client, "gone": True}, False)
+            self.events.publish(wb_id, {"type": "presence", "client": client, "gone": True})
         if not here:
             self.open.pop(wb_id, None)
         return here
@@ -58,14 +58,13 @@ class Presence:
         here = self._fresh(wb_id)
         if spot is None:
             if here.pop(client, None) is not None:
-                self.events.publish(wb_id, {"type": "presence", "client": client, "gone": True},
-                                    False)  # fmt: skip
+                self.events.publish(wb_id, {"type": "presence", "client": client, "gone": True})
             return
         entry = {"client": client, "name": name, **spot}
         old = here.get(client)
         self.open[wb_id][client] = {**entry, "seen": time.monotonic()}
         if old is None or any(old.get(k) != v for k, v in entry.items()):
-            self.events.publish(wb_id, {"type": "presence", **entry}, False)
+            self.events.publish(wb_id, {"type": "presence", **entry})
 
     def here(self, wb_id: str) -> list[dict]:
         return [{k: v for k, v in p.items() if k != "seen"} for p in self._fresh(wb_id).values()]
