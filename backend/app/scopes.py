@@ -19,6 +19,7 @@ SCOPES = ScopeMap(
         ("* /api/export*", NEVER),
         ("* /api/settings*", NEVER),
         ("* /api/people", NEVER),
+        ("* /api/people/suggest", NEVER),
         ("* /api/shares*", NEVER),
         ("GET /mcp", PUBLIC),
         ("POST /mcp", TOOLS),
