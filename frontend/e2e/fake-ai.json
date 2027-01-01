@@ -1,0 +1,7 @@
+{
+  "answers": [
+    { "match": "Fill in Country", "reply": "[\"France\", \"Japan\", \"Peru\"]" },
+    { "match": "most expensive", "reply": "Tokyo is the most expensive stop, at 910." }
+  ],
+  "default": "This is a reply from the test AI."
+}

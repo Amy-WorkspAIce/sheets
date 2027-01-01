@@ -41,3 +41,11 @@ jobs:
       - run: node ../scripts/no-comments.mjs
       - run: node --experimental-strip-types scripts/numfmt-check.ts
       - run: npm run build
+
+  browser:
+    uses: Amy-WorkspAIce/common/.github/workflows/e2e.yml@v0.28.1
+    with:
+      app: sheets
+      port: 8510
+      fake-ai: true
+      fake-ai-answers: e2e/fake-ai.json
