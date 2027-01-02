@@ -103,3 +103,37 @@ def test_amy_works_as_the_person(hub):
     text, err = call(kim, "delete_workbook", workbook=item_id)
     assert err and "only view" in text
     assert "Sam plan" in call({}, "list_workbooks")[0]
+
+
+def test_new_menu_and_search_as_the_person(hub):
+    now = int(time.time())
+
+    def person(name):
+        t = sign_token(SECRET, {"kind": "access", "name": name, "role": "member", "aud": "sheets",
+                                "iat": now, "exp": now + 300})  # fmt: skip
+        return {"Authorization": f"Bearer {t}"}
+
+    sam, kim = person("sam"), person("kim")
+    assert hub.get("/api/create", headers=sam).json() == {"kinds": ["sheet"]}
+    r = hub.post("/api/create/sheet", headers=sam, json={"title": "Quarterly zeppelin plan"})
+    assert r.status_code == 201, r.text
+    made = r.json()
+    assert made["open"] == f"/w/{made['id']}" and made["title"] == "Quarterly zeppelin plan"
+    assert hub.get(f"/api/workbooks/{made['id']}", headers=sam).status_code == 200
+    got = hub.get("/api/search?q=zeppelin", headers=sam).json()
+    assert [(i["id"], i["kind"], i["open"]) for i in got["items"]] == [
+        (made["id"], "sheet", made["open"])
+    ]
+    assert hub.get("/api/search?q=zeppelin", headers=kim).json()["items"] == []
+    assert hub.post("/api/create/page", headers=sam, json={}).status_code == 404
+
+
+def test_search_finds_words_inside_cells(client):
+    wb = client.post("/api/workbooks", headers=AUTH, json={"title": "Budget"}).json()
+    sid = wb["data"]["sheets"][0]["id"]
+    client.patch(f"/api/workbooks/{wb['id']}", headers=AUTH,
+                 json={"ops": [{"op": "set", "sheet": sid,
+                                "cells": {"B7": "Dirigible hangar rent"}}]})  # fmt: skip
+    got = client.get("/api/search?q=dirigible", headers=AUTH).json()["items"]
+    assert [i["id"] for i in got] == [wb["id"]]
+    assert "Dirigible hangar rent" in got[0]["snippet"]

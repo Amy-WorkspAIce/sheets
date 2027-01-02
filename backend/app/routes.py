@@ -7,6 +7,7 @@ import re
 from typing import Literal
 
 from amy_common.ai import AIError
+from amy_common.create import CreateIn, created
 from amy_common.files import FileError, sort_rows
 from amy_common.identity import AccessError
 from amy_common.sharing import actor_of
@@ -108,6 +109,22 @@ async def create_workbook(request: Request, body: NewWorkbook) -> dict:
     wb = _books(request).create(body.title, author=_by(request))
     shared = request.app.state.sharing.claim_request(wb["id"], request)
     return _books(request).view(wb) | ({"shared_with": shared} if shared else {})
+
+
+@router.get("/create")
+async def create_kinds() -> dict:
+    """What Home's New menu can make here (AMY-267, ``amy_common.create``)."""
+    return {"kinds": ["sheet"]}
+
+
+@router.post("/create/{kind}", status_code=201)
+async def create_from_home(request: Request, kind: str, body: CreateIn) -> dict:
+    """A new workbook made from Home's New menu, with where it opens."""
+    if kind != "sheet":
+        raise HTTPException(404, f"Sheets can't make a {kind} from Home.")
+    wb = _books(request).create(body.title, author=_by(request))
+    request.app.state.sharing.claim_request(wb["id"], request)
+    return created({"id": wb["id"], "title": wb["title"], "open": f"/w/{wb['id']}"})
 
 
 def _get(request: Request, wb_id: str) -> dict:

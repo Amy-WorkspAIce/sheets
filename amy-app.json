@@ -60,5 +60,7 @@
   ],
   "available": true,
   "identity_env": "AMY_HUB_SECRET",
-  "files": "/api/files"
+  "files": "/api/files",
+  "search": "/api/search",
+  "create": {"path": "/api/create", "kinds": [{"kind": "sheet", "label": "Sheet", "icon": "sheet"}]}
 }
