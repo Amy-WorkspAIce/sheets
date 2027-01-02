@@ -82,7 +82,8 @@ copy until something changes, and a small in-memory cache. Nothing is written to
 
 ## AI in the grid (app/assist.py)
 
-Through the AI Platform's OpenAI-compatible API (the client is Tavern's, `app/ai.py`). Ask
+Through the AI Platform's OpenAI-compatible API (the suite's shared client, `amy_common.ai`;
+the suite's chat model unless one is picked in Settings). Ask
 and explain send the sheet (and selection) as a Markdown table with column letters and row
 numbers, formulas shown next to their values. Fill sends each target row's other columns as
 JSON (named by the header row) and asks for a JSON array with one value per row; the grid
