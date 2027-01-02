@@ -13,6 +13,8 @@ SCOPES = ScopeMap(
     [
         *HubAccounts.RULES,
         ("POST /api/auth/*", PUBLIC),
+        ("GET /api/suite/trash", "files:read"),
+        ("* /api/suite/trash/*", "files:write"),
         ("GET /api/files", "files:read"),
         ("GET /api/search", "files:read"),
         ("GET /api/create", "files:read"),

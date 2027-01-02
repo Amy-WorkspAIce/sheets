@@ -10,6 +10,7 @@
   "data": "/data",
   "key_env": "AMY_API_KEY",
   "mcp": "/mcp",
+  "trash": "/api/suite/trash",
   "requires": {
     "ai": {
       "url_env": "AMY_AI_URL",
