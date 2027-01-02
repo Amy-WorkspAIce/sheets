@@ -101,9 +101,10 @@ export class Api {
   revisions = (id: string) => this.request<Revision[]>(`/api/workbooks/${id}/revisions`);
   restoreRevision = (id: string, rev: string) =>
     this.request<Workbook>(`/api/workbooks/${id}/revisions/${rev}/restore`, { method: "POST" });
-  settings = () => this.request<{ ai_model: string | null; ai: boolean }>("/api/settings");
+  settings = () =>
+    this.request<{ ai_model: string | null; ai: boolean; suite_default?: { model: string | null; name: string | null } | null }>("/api/settings");
   saveSettings = (body: { ai_model: string | null }) =>
-    this.request<{ ai_model: string | null; ai: boolean }>("/api/settings", { method: "PUT", body: JSON.stringify(body) });
+    this.request<{ ai_model: string | null; ai: boolean; suite_default?: { model: string | null; name: string | null } | null }>("/api/settings", { method: "PUT", body: JSON.stringify(body) });
   aiModels = () => this.request<{ id: string }[]>("/api/ai/models");
   aiAsk = (body: { workbook: string; sheet: string; range?: string; question: string }) =>
     this.request<{ answer: string }>("/api/ai/ask", { method: "POST", body: JSON.stringify(body) });

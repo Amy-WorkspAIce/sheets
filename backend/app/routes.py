@@ -290,10 +290,11 @@ class SettingsPatch(BaseModel):
 
 @router.get("/settings")
 async def get_settings(request: Request) -> dict:
-    return {
-        "ai_model": _books(request).db.setting("ai_model"),
-        "ai": request.app.state.ai.configured,
-    }
+    """``suite_default``: the suite's chat model (AMY-269), used unless one is picked here."""
+    chosen = _books(request).db.setting("ai_model")
+    ai = request.app.state.ai
+    suite = (await ai.choices("chat", chosen or None))["suite_default"] if ai.configured else None
+    return {"ai_model": chosen, "ai": ai.configured, "suite_default": suite}
 
 
 @router.put("/settings")

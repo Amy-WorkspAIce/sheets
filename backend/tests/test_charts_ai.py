@@ -29,7 +29,8 @@ class FakeAI:
             return httpx.Response(401)
         if request.url.path == "/v1/models":
             return httpx.Response(200, json={"data": [{"id": "ollama/qwen3:8b", "capability": "chat"},
-                                                      {"id": "ollama/nomic-embed-text", "capability": "chat"}]})  # fmt: skip
+                                                      {"id": "ollama/nomic-embed-text", "capability": "chat"},
+                                                      {"id": "ollama/other", "capability": "chat"}]})  # fmt: skip
         if request.url.path == "/v1/chat/completions":
             body = json.loads(request.content)
             self.requests.append(body)
@@ -108,8 +109,15 @@ def test_chart_data_and_picture(client):
 
 def test_ai_settings_and_features(ai_client, ai):
     c = ai_client
-    assert c.get("/api/ai/models", headers=AUTH).json() == [{"id": "ollama/qwen3:8b"}]
-    assert c.get("/api/settings", headers=AUTH).json() == {"ai_model": None, "ai": True}
+    assert c.get("/api/ai/models", headers=AUTH).json() == [
+        {"id": "ollama/qwen3:8b"},
+        {"id": "ollama/other"},
+    ]
+    assert c.get("/api/settings", headers=AUTH).json() == {
+        "ai_model": None,
+        "ai": True,
+        "suite_default": None,
+    }
     assert (
         c.put("/api/settings", headers=AUTH, json={"ai_model": "ollama/other"}).json()["ai_model"]
         == "ollama/other"

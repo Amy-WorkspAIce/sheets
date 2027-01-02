@@ -87,7 +87,11 @@ export function SettingsView({ api, onSignOut }: { api: Api; onSignOut: () => vo
 
 /** Which AI Platform model the grid's AI features use. */
 function AiSettings({ api }: { api: Api }) {
-  const [settings, setSettings] = useState<{ ai_model: string | null; ai: boolean } | null>(null);
+  const [settings, setSettings] = useState<{
+    ai_model: string | null;
+    ai: boolean;
+    suite_default?: { model: string | null; name: string | null } | null;
+  } | null>(null);
   const [models, setModels] = useState<{ id: string }[]>([]);
   const [error, setError] = useState("");
   useEffect(() => {
@@ -111,7 +115,11 @@ function AiSettings({ api }: { api: Api }) {
               value={settings.ai_model ?? ""}
               onChange={async (e) => setSettings(await api.saveSettings({ ai_model: e.target.value || null }))}
             >
-              <option value="">The first available model</option>
+              <option value="">
+                {settings.suite_default
+                  ? `Suite default (${settings.suite_default.name ?? settings.suite_default.model ?? "none installed"})`
+                  : "The first available model"}
+              </option>
               {models.map((m) => (
                 <option key={m.id} value={m.id}>
                   {m.id}
@@ -119,6 +127,7 @@ function AiSettings({ api }: { api: Api }) {
               ))}
             </select>
           </label>
+          <p className="muted small">The suite default is the chat model chosen once in the AI Platform's Settings, for every app.</p>
           {error && <p className="small warn">{error}</p>}
         </>
       )}

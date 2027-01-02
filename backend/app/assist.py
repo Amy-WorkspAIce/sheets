@@ -26,13 +26,9 @@ SYSTEM = (
 
 
 async def model(ai: AIClient, db: Database) -> str:
-    chosen = db.setting("ai_model")
-    if chosen:
-        return chosen
-    models = await ai.chat_models()
-    if not models:
-        raise AIError("The AI Platform has no chat model yet. Install one there, then try again.")
-    return models[0].id
+    """The model picked in Settings while it's installed, else the suite's chat model, chosen
+    once in the AI Platform (AMY-269)."""
+    return await ai.model_for("chat", db.setting("ai_model") or None)
 
 
 def table(sheet: dict, values: dict, rng: tuple[int, int, int, int] | None) -> str:
