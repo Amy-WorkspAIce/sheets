@@ -71,7 +71,7 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
     exporter = export.exporter(app.state.books)
     app.include_router(backup_router(settings.data_dir, "sheets", __version__, exporter=exporter))
     app.include_router(routes.public)
-    app.include_router(app.state.people.router())
+    app.include_router(app.state.people.router(databases=[settings.data_dir / "sheets.db"]))
     app.include_router(routes.router)
     app.include_router(app.state.sharing.router(require_api_key))
     files = SheetsFiles(app.state.books, app.state.sharing)
